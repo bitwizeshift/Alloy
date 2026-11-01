@@ -50,21 +50,24 @@ auto same_extent(texture_extent lhs, texture_extent rhs) noexcept -> bool
 //------------------------------------------------------------------------------
 
 auto alloy::render::gl::framebuffer::make(
-  const texture& color,
+  const texture* color,
   const texture* depth
 ) -> core::result<framebuffer, render_error>
 {
-  if (!color.usage().test(texture_usage::render_target)) {
+  if (color == nullptr && depth == nullptr) {
+    return core::fail(incompatible("surface has no textures to draw into"));
+  }
+  if (color != nullptr && !color->usage().test(texture_usage::render_target)) {
     return core::fail(incompatible("color texture is not a render target"));
   }
-  if (depth != nullptr) {
-    if (!depth->usage().test(texture_usage::depth_stencil)) {
-      return core::fail(incompatible("depth texture is not a depth target"));
-    }
-    if (!same_extent(color.extent(), depth->extent())) {
+  if (depth != nullptr && !depth->usage().test(texture_usage::depth_stencil)) {
+    return core::fail(incompatible("depth texture is not a depth target"));
+  }
+  if (color != nullptr && depth != nullptr) {
+    if (!same_extent(color->extent(), depth->extent())) {
       return core::fail(incompatible("textures differ in extent"));
     }
-    if (color.samples() != depth->samples()) {
+    if (color->samples() != depth->samples()) {
       return core::fail(incompatible("textures differ in sample count"));
     }
   }
@@ -76,13 +79,20 @@ auto alloy::render::gl::framebuffer::make(
   // Constructed immediately, so that the framebuffer is deleted on failure
   auto result = framebuffer{id};
 
-  ::glFramebufferTexture2D(
-    GL_FRAMEBUFFER,
-    GL_COLOR_ATTACHMENT0,
-    color.target(),
-    color.id(),
-    0
-  );
+  if (color != nullptr) {
+    ::glFramebufferTexture2D(
+      GL_FRAMEBUFFER,
+      GL_COLOR_ATTACHMENT0,
+      color->target(),
+      color->id(),
+      0
+    );
+  } else {
+    // A framebuffer without a color attachment is incomplete unless it is
+    // told not to draw or read colors at all
+    ::glDrawBuffer(GL_NONE);
+    ::glReadBuffer(GL_NONE);
+  }
   if (depth != nullptr) {
     ::glFramebufferTexture2D(
       GL_FRAMEBUFFER,

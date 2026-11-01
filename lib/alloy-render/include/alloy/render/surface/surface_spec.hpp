@@ -32,17 +32,21 @@ namespace alloy::render {
 
   //////////////////////////////////////////////////////////////////////////////
   /// \brief The complete description of a surface that draws into textures
+  ///
+  /// A surface draws into at least one of its textures. One that draws only
+  /// depths, such as a shadow map, has no color texture.
   //////////////////////////////////////////////////////////////////////////////
   struct surface_spec
   {
-    /// The texture that colors are drawn into, which must have been created
-    /// as a render target and must outlive the surface
+    /// The texture that colors are drawn into, or null for a surface without
+    /// color. A color texture must have been created as a render target and
+    /// must outlive the surface.
     texture_handle color;
 
     /// The texture that depths are drawn into, or null for a surface without
     /// depth. A depth texture must have been created as a render target with
-    /// a depth format and the same extent as `color`, and must outlive the
-    /// surface.
+    /// a depth format and the same extent as `color`, if there is one, and
+    /// must outlive the surface.
     texture_handle depth;
   };
 

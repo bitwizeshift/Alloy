@@ -41,15 +41,16 @@ namespace alloy::render::gl {
     ///
     /// The textures are not owned by the framebuffer, and must outlive it.
     ///
-    /// \param color the texture to draw colors into
+    /// \param color the texture to draw colors into, or `nullptr` to draw
+    ///        without color
     /// \param depth the texture to draw depths into, or `nullptr` to draw
     ///        without depth
     /// \return the framebuffer on success, or
-    ///         `render_errc::incompatible_surface` if \p color is not a color
-    ///         render target, \p depth is not a depth render target, the two
-    ///         differ in extent or sample count, or the context cannot draw
-    ///         into them together
-    static auto make(const texture& color, const texture* depth)
+    ///         `render_errc::incompatible_surface` if both textures are
+    ///         `nullptr`, \p color is not a color render target, \p depth is
+    ///         not a depth render target, the two differ in extent or sample
+    ///         count, or the context cannot draw into them together
+    static auto make(const texture* color, const texture* depth)
       -> core::result<framebuffer, render_error>;
 
     //--------------------------------------------------------------------------

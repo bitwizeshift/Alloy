@@ -264,6 +264,7 @@ namespace alloy::render::gl {
     {
       gl::framebuffer framebuffer;
       surface_extent extent;
+      bool has_color;
       bool has_depth;
     };
 
@@ -276,6 +277,7 @@ namespace alloy::render::gl {
     struct bound_surface
     {
       surface_extent extent;
+      bool has_color;
       bool has_depth;
     };
 

@@ -415,6 +415,7 @@ struct alloy::render::gl::device::surface_binder
     ::glBindFramebuffer(GL_FRAMEBUFFER, 0u);
     return bound_surface{
       .extent = surface.target->drawable_extent(),
+      .has_color = true,
       .has_depth = true,
     };
   }
@@ -424,6 +425,7 @@ struct alloy::render::gl::device::surface_binder
     ::glBindFramebuffer(GL_FRAMEBUFFER, surface.framebuffer.id());
     return bound_surface{
       .extent = surface.extent,
+      .has_color = surface.has_color,
       .has_depth = surface.has_depth,
     };
   }
@@ -498,7 +500,7 @@ auto alloy::render::gl::device::render(
   );
 
   auto clear_mask = ::GLbitfield{0u};
-  if (pass.clear_color.has_value()) {
+  if (pass.clear_color.has_value() && bound.has_color) {
     const auto& color = *pass.clear_color;
     ::glClearColor(color.r(), color.g(), color.b(), color.a());
     clear_mask |= GL_COLOR_BUFFER_BIT;
@@ -1000,9 +1002,12 @@ auto alloy::render::gl::device::do_create_model(const model_spec& spec)
 auto alloy::render::gl::device::do_create_surface(const surface_spec& spec)
   -> core::result<surface_handle, render_error>
 {
-  const auto* const color = m_textures.find(spec.color);
-  if (color == nullptr) {
-    return core::fail(stale("color texture has been disposed"));
+  const auto* color = static_cast<const texture*>(nullptr);
+  if (!spec.color.is_null()) {
+    color = m_textures.find(spec.color);
+    if (color == nullptr) {
+      return core::fail(stale("color texture has been disposed"));
+    }
   }
   const auto* depth = static_cast<const texture*>(nullptr);
   if (!spec.depth.is_null()) {
@@ -1012,17 +1017,19 @@ auto alloy::render::gl::device::do_create_surface(const surface_spec& spec)
     }
   }
 
-  auto created = gl::framebuffer::make(*color, depth);
+  auto created = gl::framebuffer::make(color, depth);
   if (!created) {
     return core::fail(std::move(created).error());
   }
 
-  const auto extent = color->extent();
+  // At least one texture exists once the framebuffer has been made
+  const auto extent = (color != nullptr ? color : depth)->extent();
   return m_surfaces.insert(
     surface_entry{
       texture_surface{
         .framebuffer = std::move(created).value(),
         .extent = surface_extent{extent.width, extent.height},
+        .has_color = color != nullptr,
         .has_depth = depth != nullptr,
       }
     }
