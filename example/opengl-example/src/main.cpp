@@ -5,6 +5,8 @@
 #include "sdl_window_target.hpp"
 #include "shaders.hpp"
 
+#include <alloy/core/geometry/point/point2.hpp>
+#include <alloy/core/geometry/point/point3.hpp>
 #include <alloy/core/intrinsics.hpp>
 #include <alloy/core/math/angle/radian.hpp>
 #include <alloy/core/math/matrix/matrix4.hpp>
@@ -25,12 +27,12 @@
 #include <alloy/platform/window.hpp>
 
 #include <alloy/render/error.hpp>
-#include <alloy/render/light/light.hpp>
-#include <alloy/render/light/point_light.hpp>
 #include <alloy/render/material/material_spec.hpp>
 #include <alloy/render/mesh/3d/cube_builder.hpp>
+#include <alloy/render/mesh/3d/polygon_3d_builder.hpp>
 #include <alloy/render/mesh/3d/sphere_builder.hpp>
 #include <alloy/render/mesh/attribute_locations.hpp>
+#include <alloy/render/mesh/mesh.hpp>
 #include <alloy/render/model/model_spec.hpp>
 #include <alloy/render/pass/render_batch.hpp>
 #include <alloy/render/pass/render_pass.hpp>
@@ -116,57 +118,102 @@ namespace {
 
   constexpr auto textured_material_members = std::array{
     render::uniform_member{"shininess", data_type::float1, 0u},
+    render::uniform_member{"specular", data_type::float1, 4u},
   };
 
   constexpr auto color_material_members = std::array{
     render::uniform_member{"base_color", data_type::float4, 0u},
     render::uniform_member{"shininess", data_type::float1, 16u},
+    render::uniform_member{"specular", data_type::float1, 20u},
   };
 
-  constexpr auto vertex_inputs = std::array{
-    render::vertex_input{
-      "position",
-      render::attribute_locations::positions,
-      render::shader_data_type::float3
-    },
-    render::vertex_input{
-      "uv",
-      render::attribute_locations::uvs,
-      render::shader_data_type::float2
-    },
-    render::vertex_input{
-      "normal",
-      render::attribute_locations::normals,
-      render::shader_data_type::float3
-    },
+  constexpr auto sprite_material_members = std::array{
+    render::uniform_member{"tint", data_type::float4, 0u},
+    render::uniform_member{"alpha_cutoff", data_type::float1, 16u},
   };
+
+  constexpr auto position_input = render::vertex_input{
+    "position",
+    render::attribute_locations::positions,
+    render::shader_data_type::float3
+  };
+
+  constexpr auto uv_input = render::vertex_input{
+    "uv",
+    render::attribute_locations::uvs,
+    render::shader_data_type::float2
+  };
+
+  constexpr auto normal_input = render::vertex_input{
+    "normal",
+    render::attribute_locations::normals,
+    render::shader_data_type::float3
+  };
+
+  constexpr auto lit_vertex_inputs = std::array{
+    position_input,
+    uv_input,
+    normal_input,
+  };
+
+  constexpr auto sprite_vertex_inputs = std::array{position_input, uv_input};
 
   // Every mesh attribute is read from a location below 8
   constexpr auto instance_inputs = std::array{
     render::vertex_input{"model", 8u, render::shader_data_type::float4x4},
   };
 
+  constexpr auto fragment_stage = render::shader_stages{
+    render::shader_stage::fragment,
+  };
+
+  constexpr auto material_binding = render::shader_binding{
+    render::material_group,
+    0u,
+    core::null
+  };
+  constexpr auto material_texture_binding = render::shader_binding{
+    render::material_group,
+    1u,
+    core::null
+  };
+
   constexpr auto textured_resources = std::array{
     render::program_resource{
       .name = "material",
-      .stages = render::shader_stages{render::shader_stage::fragment},
+      .stages = fragment_stage,
       .kind = render::uniform_buffer_resource{16u, textured_material_members},
-      .binding = render::shader_binding{render::material_group, 0u, core::null},
+      .binding = material_binding,
     },
     render::program_resource{
       .name = "albedo",
-      .stages = render::shader_stages{render::shader_stage::fragment},
+      .stages = fragment_stage,
       .kind = render::sampled_texture_resource{render::texture_dimension::d2},
-      .binding = render::shader_binding{render::material_group, 1u, core::null},
+      .binding = material_texture_binding,
     },
   };
 
   constexpr auto color_resources = std::array{
     render::program_resource{
       .name = "material",
-      .stages = render::shader_stages{render::shader_stage::fragment},
+      .stages = fragment_stage,
       .kind = render::uniform_buffer_resource{32u, color_material_members},
-      .binding = render::shader_binding{render::material_group, 0u, core::null},
+      .binding = material_binding,
+    },
+  };
+
+  constexpr auto sprite_resources = std::array{
+    render::program_resource{
+      .name = "material",
+      .stages = fragment_stage,
+      .kind = render::uniform_buffer_resource{32u, sprite_material_members},
+      .binding = material_binding,
+    },
+    render::program_resource{
+      .name = "sprite",
+      .stages = fragment_stage,
+      .kind = render::sampled_texture_resource{render::texture_dimension::d2},
+      .binding = material_texture_binding,
     },
   };
 
@@ -182,7 +229,9 @@ namespace {
     233u, 196u, 106u, 255u,   157u,  78u, 221u, 255u,
   };
 
-  constexpr auto face_sampler = render::sampler_state{
+  /// \brief How the textures of the cube and the sprites are sampled, so that
+  ///        each texel stays a crisp square
+  constexpr auto texel_sampler = render::sampler_state{
     .min_filter = render::texture_filter::nearest,
     .mag_filter = render::texture_filter::nearest,
     .mip_filter = render::mipmap_filter::none,
@@ -191,12 +240,77 @@ namespace {
     .wrap_w = render::texture_wrap::clamp_to_edge,
   };
 
-  constexpr auto light = render::point_light{
-    .source = core::point3{2.5f, 3.0f, 3.0f},
-    .color = core::color{1.0f, 0.95f, 0.85f, 1.0f},
-    .attenuation = render::light::attenuation{1.0f, 0.045f, 0.0075f},
-    .intensity = render::light::intensity{0.15f, 1.4f},
+  constexpr auto sprite_width = std::uint32_t{8u};
+  constexpr auto sprite_height = std::uint32_t{12u};
+
+  /// \brief The figure drawn by the sprites, one character per texel, from
+  ///        the top row down: `H` for skin, `B` for the body, `L` for the
+  ///        legs, and `.` for nothing
+  constexpr auto sprite_rows = std::array<std::string_view, sprite_height>{
+    "..HHHH..",
+    "..HHHH..",
+    "..HHHH..",
+    "...HH...",
+    ".BBBBBB.",
+    "B.BBBB.B",
+    "B.BBBB.B",
+    "H.BBBB.H",
+    "..LLLL..",
+    "..L..L..",
+    "..L..L..",
+    ".LL..LL.",
   };
+
+  constexpr auto sprite_palette(char c) noexcept -> std::array<std::uint8_t, 4u>
+  {
+    switch (c) {
+      case 'H': {
+        return {241u, 194u, 155u, 255u};
+      }
+      case 'B': {
+        return {64u, 112u, 201u, 255u};
+      }
+      case 'L': {
+        return {52u, 52u, 72u, 255u};
+      }
+      default: {
+        return {0u, 0u, 0u, 0u};
+      }
+    }
+  }
+
+  /// \brief The texels of the sprite texture, which begin with its bottom row
+  constexpr auto sprite_texels = [] {
+    constexpr auto size = std::size_t{sprite_width} * sprite_height * 4u;
+    auto texels = std::array<std::uint8_t, size>{};
+    auto out = texels.begin();
+    for (auto row = sprite_height; row > 0u; --row) {
+      for (const auto c : sprite_rows[row - 1u]) {
+        for (const auto component : sprite_palette(c)) {
+          *out++ = component;
+        }
+      }
+    }
+    return texels;
+  }();
+
+  constexpr auto ground_color = core::color{0.42f, 0.5f, 0.36f, 1.0f};
+
+  /// \brief The distance from the center of the ground to each of its edges
+  constexpr auto ground_half_extent = 16.0f;
+
+  constexpr auto sun_color = core::color{1.0f, 0.95f, 0.85f, 1.0f};
+  constexpr auto sun_ambient_intensity = 0.3f;
+  constexpr auto sun_diffuse_intensity = 0.9f;
+
+  /// \brief The angle of the sun above the horizon
+  constexpr auto sun_elevation = pi / 4.0f;
+
+  /// \brief The rate that the sun circles the scene, in radians per second
+  constexpr auto sun_turn_rate = pi / 12.0f;
+
+  /// \brief Half of the height of the world that the camera shows
+  constexpr auto view_half_height = 4.5f;
 
   /// \brief The rate that the cube turns, in radians per second
   constexpr auto cube_turn_rate = pi / 9.0f;
@@ -209,6 +323,12 @@ namespace {
 
   constexpr auto sphere_orbit_radius = 2.75f;
 
+  /// \brief Where each sprite stands
+  constexpr auto sprite_positions = std::array{
+    core::vector3{3.0f, 0.0f, 3.25f},
+    core::vector3{-3.75f, 0.0f, 1.5f},
+  };
+
   auto report(const render::render_error& error) -> int
   {
     std::cerr << error.code().message();
@@ -219,13 +339,65 @@ namespace {
     return EXIT_FAILURE;
   }
 
+  /// \brief Builds the ground, a square that faces up
+  auto ground_mesh() -> render::mesh
+  {
+    const auto h = ground_half_extent;
+
+    auto builder = render::polygon_3d_builder{};
+    builder.add_position(core::point3{-h, 0.0f, h});
+    builder.add_position(core::point3{h, 0.0f, h});
+    builder.add_position(core::point3{h, 0.0f, -h});
+    builder.add_position(core::point3{-h, 0.0f, -h});
+    builder.add_uv(core::point2{0.0f, 0.0f});
+    builder.add_uv(core::point2{1.0f, 0.0f});
+    builder.add_uv(core::point2{1.0f, 1.0f});
+    builder.add_uv(core::point2{0.0f, 1.0f});
+    for (auto i = 0; i < 4; ++i) {
+      builder.add_normal(core::vector3{0.0f, 1.0f, 0.0f});
+    }
+    builder.add_face(0u, 1u, 2u, 3u);
+    return builder.build();
+  }
+
+  /// \brief Builds the quad that sprites are drawn on, one unit wide and
+  ///        tall, standing on the middle of its bottom edge
+  auto sprite_mesh() -> render::mesh
+  {
+    auto builder = render::polygon_3d_builder{};
+    builder.add_position(core::point3{-0.5f, 0.0f, 0.0f});
+    builder.add_position(core::point3{0.5f, 0.0f, 0.0f});
+    builder.add_position(core::point3{0.5f, 1.0f, 0.0f});
+    builder.add_position(core::point3{-0.5f, 1.0f, 0.0f});
+    builder.add_uv(core::point2{0.0f, 0.0f});
+    builder.add_uv(core::point2{1.0f, 0.0f});
+    builder.add_uv(core::point2{1.0f, 1.0f});
+    builder.add_uv(core::point2{0.0f, 1.0f});
+    builder.add_face(0u, 1u, 2u, 3u);
+    return builder.build();
+  }
+
+  /// \brief Gets the direction that the sun's light travels in
+  auto sun_direction(float seconds) -> core::vector3
+  {
+    const auto azimuth = seconds * sun_turn_rate;
+    const auto horizontal = std::cos(sun_elevation);
+    return core::vector3{
+      -horizontal * std::cos(azimuth),
+      -std::sin(sun_elevation),
+      -horizontal * std::sin(azimuth),
+    };
+  }
+
   auto cube_instance(float seconds) -> instance
   {
     auto transform = core::transform{};
+    transform.set_translation(0.0f, 0.75f, 0.0f);
     transform.set_orientation(
       core::radian{seconds * cube_turn_rate},
-      core::vector3{0.3f, 1.0f, 0.2f}.normalized()
+      core::vector3{0.0f, 1.0f, 0.0f}
     );
+    transform.set_scale(0.75f);
     return instance{transform.to_matrix4()};
   }
 
@@ -236,7 +408,7 @@ namespace {
     auto transform = core::transform{};
     transform.set_translation(
       std::cos(orbit) * sphere_orbit_radius,
-      0.5f,
+      0.45f,
       std::sin(orbit) * sphere_orbit_radius
     );
     transform.set_orientation(
@@ -244,6 +416,15 @@ namespace {
       core::vector3{0.0f, 1.0f, 0.0f}
     );
     transform.set_scale(0.45f);
+    return instance{transform.to_matrix4()};
+  }
+
+  /// \brief Places a sprite, scaled to the proportions of its texture
+  auto sprite_instance(const core::vector3& position) -> instance
+  {
+    auto transform = core::transform{};
+    transform.set_translation(position);
+    transform.set_scale(core::vector3{1.0f, 1.5f, 1.0f});
     return instance{transform.to_matrix4()};
   }
 
@@ -259,13 +440,13 @@ namespace {
 
     // Programs
 
-    const auto vertex_stage = render::shader_stage_spec{
+    const auto lit_vertex_stage = render::shader_stage_spec{
       render::shader_stage::vertex,
       as_bytecode(alloy::example::lit_vertex),
       "main"
     };
     const auto textured_stages = std::array{
-      vertex_stage,
+      lit_vertex_stage,
       render::shader_stage_spec{
         render::shader_stage::fragment,
         as_bytecode(alloy::example::lit_textured_fragment),
@@ -273,10 +454,22 @@ namespace {
       },
     };
     const auto color_stages = std::array{
-      vertex_stage,
+      lit_vertex_stage,
       render::shader_stage_spec{
         render::shader_stage::fragment,
         as_bytecode(alloy::example::lit_color_fragment),
+        "main"
+      },
+    };
+    const auto sprite_stages = std::array{
+      render::shader_stage_spec{
+        render::shader_stage::vertex,
+        as_bytecode(alloy::example::sprite_vertex),
+        "main"
+      },
+      render::shader_stage_spec{
+        render::shader_stage::fragment,
+        as_bytecode(alloy::example::sprite_fragment),
         "main"
       },
     };
@@ -285,7 +478,7 @@ namespace {
       render::program_spec{
         .name = "lit_textured",
         .stages = textured_stages,
-        .vertex_inputs = vertex_inputs,
+        .vertex_inputs = lit_vertex_inputs,
         .resources = textured_resources,
         .instance_inputs = instance_inputs,
       }
@@ -297,7 +490,7 @@ namespace {
       render::program_spec{
         .name = "lit_color",
         .stages = color_stages,
-        .vertex_inputs = vertex_inputs,
+        .vertex_inputs = lit_vertex_inputs,
         .resources = color_resources,
         .instance_inputs = instance_inputs,
       }
@@ -305,8 +498,20 @@ namespace {
     if (!color_program) {
       return report(color_program.error());
     }
+    const auto sprite_program = device.create_program(
+      render::program_spec{
+        .name = "sprite",
+        .stages = sprite_stages,
+        .vertex_inputs = sprite_vertex_inputs,
+        .resources = sprite_resources,
+        .instance_inputs = instance_inputs,
+      }
+    );
+    if (!sprite_program) {
+      return report(sprite_program.error());
+    }
 
-    // Materials
+    // Textures
 
     const auto face_spec = render::texture_spec::texture_2d(
       render::texture_format::rgba8_unorm,
@@ -322,12 +527,29 @@ namespace {
       return report(face_texture.error());
     }
 
+    const auto sprite_spec = render::texture_spec::texture_2d(
+      render::texture_format::rgba8_unorm,
+      sprite_width,
+      sprite_height,
+      std::as_bytes(std::span{sprite_texels})
+    );
+    if (!sprite_spec) {
+      return report(sprite_spec.error());
+    }
+    const auto sprite_texture = device.create_texture(*sprite_spec);
+    if (!sprite_texture) {
+      return report(sprite_texture.error());
+    }
+
+    // Materials
+
     const auto cube_parameters = std::array{
       render::shader_parameter{
         "albedo",
-        render::texture_binding{face_texture->get(), face_sampler}
+        render::texture_binding{face_texture->get(), texel_sampler}
       },
       render::shader_parameter{"shininess", 32.0f},
+      render::shader_parameter{"specular", 0.5f},
     };
     const auto cube_material = device.create_material(
       render::material_spec{textured_program->get(), cube_parameters}
@@ -342,12 +564,40 @@ namespace {
         core::color{0.92f, 0.92f, 0.96f, 1.0f}
       },
       render::shader_parameter{"shininess", 64.0f},
+      render::shader_parameter{"specular", 1.0f},
     };
     const auto sphere_material = device.create_material(
       render::material_spec{color_program->get(), sphere_parameters}
     );
     if (!sphere_material) {
       return report(sphere_material.error());
+    }
+
+    const auto ground_parameters = std::array{
+      render::shader_parameter{"base_color", ground_color},
+      render::shader_parameter{"shininess", 8.0f},
+      render::shader_parameter{"specular", 0.0f},
+    };
+    const auto ground_material = device.create_material(
+      render::material_spec{color_program->get(), ground_parameters}
+    );
+    if (!ground_material) {
+      return report(ground_material.error());
+    }
+
+    const auto sprite_parameters = std::array{
+      render::shader_parameter{
+        "sprite",
+        render::texture_binding{sprite_texture->get(), texel_sampler}
+      },
+      render::shader_parameter{"tint", core::color{1.0f, 1.0f, 1.0f, 1.0f}},
+      render::shader_parameter{"alpha_cutoff", 0.5f},
+    };
+    const auto sprite_material = device.create_material(
+      render::material_spec{sprite_program->get(), sprite_parameters}
+    );
+    if (!sprite_material) {
+      return report(sprite_material.error());
     }
 
     // Models
@@ -361,6 +611,14 @@ namespace {
     );
     if (!sphere_mesh) {
       return report(sphere_mesh.error());
+    }
+    const auto ground_quad = device.create_mesh(ground_mesh());
+    if (!ground_quad) {
+      return report(ground_quad.error());
+    }
+    const auto sprite_quad = device.create_mesh(sprite_mesh());
+    if (!sprite_quad) {
+      return report(sprite_quad.error());
     }
 
     const auto cube_materials = std::array{cube_material->get()};
@@ -377,12 +635,26 @@ namespace {
     if (!sphere_model) {
       return report(sphere_model.error());
     }
+    const auto ground_materials = std::array{ground_material->get()};
+    const auto ground_model = device.create_model(
+      render::model_spec{ground_quad->get(), ground_materials}
+    );
+    if (!ground_model) {
+      return report(ground_model.error());
+    }
+    const auto sprite_materials = std::array{sprite_material->get()};
+    const auto sprite_model = device.create_model(
+      render::model_spec{sprite_quad->get(), sprite_materials}
+    );
+    if (!sprite_model) {
+      return report(sprite_model.error());
+    }
 
     // Frame loop
 
     auto camera = core::camera{};
-    camera.translate_world(0.0f, 2.5f, 7.5f);
-    camera.look_at(0.0f, 0.0f, 0.0f);
+    camera.translate_world(0.0f, 7.0f, 9.0f);
+    camera.look_at(0.0f, 0.5f, 0.0f);
 
     auto message_pump = alloy::platform::message_pump{};
     auto listener = window_listener{};
@@ -394,6 +666,12 @@ namespace {
     const auto listener_connection = core::scoped_connection{
       message_pump.on_event().connect(&listener)
     };
+
+    const auto sprites = std::array{
+      sprite_instance(sprite_positions[0]),
+      sprite_instance(sprite_positions[1]),
+    };
+    const auto ground = std::array{instance{core::transform{}.to_matrix4()}};
 
     using clock = std::chrono::steady_clock;
     const auto start = clock::now();
@@ -411,10 +689,16 @@ namespace {
 
       const auto aspect_ratio = static_cast<float>(extent.width)
         / static_cast<float>(extent.height);
-      const auto projection = core::projection::perspective(
-        core::radian{pi / 3.0f},
-        aspect_ratio,
-        core::view_volume::depth_bounds{0.1f, 100.0f}
+      const auto view_half_width = view_half_height * aspect_ratio;
+      const auto projection = core::projection::orthographic(
+        core::view_volume::make(
+          -view_half_width,
+          view_half_width,
+          -view_half_height,
+          view_half_height,
+          1.0f,
+          30.0f
+        )
       );
       const auto view = camera.to_matrix4();
       const auto view_projection = projection.to_matrix4() * view;
@@ -422,33 +706,27 @@ namespace {
       const auto cube = std::array{cube_instance(seconds.count())};
       const auto sphere = std::array{sphere_instance(seconds.count())};
       batch.clear();
+      batch.add(ground_model->get(), std::span{ground});
       batch.add(cube_model->get(), std::span{cube});
       batch.add(sphere_model->get(), std::span{sphere});
+      batch.add(sprite_model->get(), std::span{sprites});
 
       const auto globals = std::array{
         render::shader_parameter{"view.view_projection", view_projection},
         render::shader_parameter{"view.view", view},
         render::shader_parameter{"view.position", camera.translation()},
         render::shader_parameter{
-          "point_light.position",
-          core::vector3{light.source.x(), light.source.y(), light.source.z()}
+          "directional_light.direction",
+          sun_direction(seconds.count())
         },
-        render::shader_parameter{"point_light.color", light.color},
+        render::shader_parameter{"directional_light.color", sun_color},
         render::shader_parameter{
-          "attenuation",
-          core::vector3{
-            light.attenuation.constant,
-            light.attenuation.linear,
-            light.attenuation.exponential
-          }
+          "directional_light.ambient_intensity",
+          sun_ambient_intensity
         },
         render::shader_parameter{
-          "point_light.ambient_intensity",
-          light.intensity.ambient
-        },
-        render::shader_parameter{
-          "point_light.diffuse_intensity",
-          light.intensity.diffuse
+          "directional_light.diffuse_intensity",
+          sun_diffuse_intensity
         },
       };
 
