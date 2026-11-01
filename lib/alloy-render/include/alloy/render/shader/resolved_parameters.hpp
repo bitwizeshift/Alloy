@@ -139,6 +139,21 @@ namespace alloy::render {
       std::span<const shader_parameter> parameters
     ) -> core::result<resolved_parameters, render_error>;
 
+    /// \brief Resolves those of \p parameters that name a resource of
+    ///        \p layout, ignoring every other parameter
+    ///
+    /// This lets one set of parameters supply several programs that each
+    /// read only some of them. A parameter that names a resource is still
+    /// checked against it.
+    ///
+    /// \param layout the layout of the resources
+    /// \param parameters the parameters to resolve
+    /// \return the resolved parameters on success
+    static auto from_declared_parameters(
+      const program_layout& layout,
+      std::span<const shader_parameter> parameters
+    ) -> core::result<resolved_parameters, render_error>;
+
     //--------------------------------------------------------------------------
     // Observers
     //--------------------------------------------------------------------------

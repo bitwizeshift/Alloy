@@ -401,6 +401,19 @@ auto attribute_format_of(shader_data_type type) noexcept -> attribute_format
   core::compiler::unreachable();
 }
 
+auto writes_color(pass_kind kind) noexcept -> bool
+{
+  switch (kind) {
+    case pass_kind::shaded: {
+      return true;
+    }
+    case pass_kind::depth: {
+      return false;
+    }
+  }
+  core::compiler::unreachable();
+}
+
 } // namespace <anonymous>
 } // namespace alloy::render::gl
 
@@ -518,6 +531,7 @@ auto alloy::render::gl::device::render(
   auto clear_mask = ::GLbitfield{0u};
   if (pass.clear_color.has_value() && bound.has_color) {
     const auto& color = *pass.clear_color;
+    ::glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     ::glClearColor(color.r(), color.g(), color.b(), color.a());
     clear_mask |= GL_COLOR_BUFFER_BIT;
   }
@@ -530,11 +544,11 @@ auto alloy::render::gl::device::render(
     ::glClear(clear_mask);
   }
 
-  sort_draws(*pass.batch);
+  sort_draws(*pass.batch, pass.kind);
   if (m_draws.empty()) {
     return {};
   }
-  if (auto checked = check_unsampled(bound); !checked) {
+  if (auto checked = check_unsampled(bound, pass.kind); !checked) {
     return checked;
   }
   if (auto applied = bind_globals(bound, pass.globals); !applied) {
@@ -552,6 +566,9 @@ auto alloy::render::gl::device::render(
   ::glEnable(GL_CULL_FACE);
   ::glCullFace(GL_BACK);
 
+  const auto color_mask = writes_color(pass.kind) ? GL_TRUE : GL_FALSE;
+  ::glColorMask(color_mask, color_mask, color_mask, color_mask);
+
   const auto* program = static_cast<const program_entry*>(nullptr);
   const auto* material = static_cast<const material_entry*>(nullptr);
   const auto* mesh = static_cast<const gl::mesh*>(nullptr);
@@ -566,7 +583,7 @@ auto alloy::render::gl::device::render(
     if (material == nullptr || draw.material != current.material) {
       material = m_materials.find(draw.material);
       ALLOY_ASSERT(material != nullptr, "model outlived its material");
-      bind_material(*material);
+      bind_material(material->bindings(pass.kind));
     }
     if (mesh == nullptr || draw.mesh != current.mesh) {
       mesh = m_meshes.find(draw.mesh);
@@ -653,17 +670,37 @@ alloy::render::gl::device::device(
 // Private Drawing
 //------------------------------------------------------------------------------
 
-auto alloy::render::gl::device::sort_draws(const render_batch& batch) -> void
+auto alloy::render::gl::device::sort_draws(
+  const render_batch& batch,
+  pass_kind kind
+) -> void
 {
+  const auto program_of = [kind](const model_part& part) -> program_handle {
+    switch (kind) {
+      case pass_kind::shaded: {
+        return part.program;
+      }
+      case pass_kind::depth: {
+        return part.depth_program;
+      }
+    }
+    core::compiler::unreachable();
+  };
+
   m_draws.clear();
   for (const auto& entry : batch.entries()) {
     const auto* const model = m_models.find(entry.model);
     ALLOY_ASSERT(model != nullptr, "model has been disposed");
 
     for (const auto& part : model->parts) {
+      const auto program = program_of(part);
+      if (program.is_null()) {
+        // The part's material is not drawn in passes of this kind
+        continue;
+      }
       m_draws.push_back(
         draw_item{
-          .program = part.program,
+          .program = program,
           .material = part.material,
           .mesh = model->mesh,
           .submesh = part.submesh,
@@ -749,8 +786,10 @@ auto alloy::render::gl::device::bind_globals(
   return {};
 }
 
-auto alloy::render::gl::device::check_unsampled(const bound_surface& surface)
-  const -> core::result<void, render_error>
+auto alloy::render::gl::device::check_unsampled(
+  const bound_surface& surface,
+  pass_kind kind
+) const -> core::result<void, render_error>
 {
   if (surface.color_texture.is_null() && surface.depth_texture.is_null()) {
     return {};
@@ -767,9 +806,10 @@ auto alloy::render::gl::device::check_unsampled(const bound_surface& surface)
 
     const auto* const material = m_materials.find(draw.material);
     ALLOY_ASSERT(material != nullptr, "model outlived its material");
+    const auto& textures = material->bindings(kind).textures;
     const auto sampled = std::any_of(
-      material->textures.begin(),
-      material->textures.end(),
+      textures.begin(),
+      textures.end(),
       [&](const bound_texture& bound) {
         return surface.draws_into(bound.texture);
       }
@@ -781,13 +821,48 @@ auto alloy::render::gl::device::check_unsampled(const bound_surface& surface)
   return {};
 }
 
-auto alloy::render::gl::device::bind_material(const material_entry& material)
-  const noexcept -> void
+auto alloy::render::gl::device::make_material_bindings(
+  program_handle program,
+  const resolved_parameters& parameters
+) -> core::result<material_bindings, render_error>
 {
-  for (const auto& buffer : material.uniform_buffers) {
-    ::glBindBufferBase(GL_UNIFORM_BUFFER, buffer.binding(), buffer.id());
+  auto bindings = material_bindings{
+    .program = program,
+    .uniform_buffers = {},
+    .textures = {},
+  };
+
+  bindings.textures.reserve(parameters.textures().size());
+  for (const auto& slot : parameters.textures()) {
+    auto bound = make_bound_texture(slot);
+    if (!bound) {
+      return core::fail(std::move(bound).error());
+    }
+    bindings.textures.push_back(*bound);
   }
-  bind_textures(material.textures);
+
+  bindings.uniform_buffers.reserve(parameters.uniform_blocks().size());
+  for (const auto& block : parameters.uniform_blocks()) {
+    const auto bytes = pack_uniform_block(block);
+
+    auto id = ::GLuint{};
+    ::glGenBuffers(1, &id);
+    bindings.uniform_buffers.emplace_back(
+      uniform_buffer_point(block.binding),
+      id
+    );
+
+    ::glBindBuffer(GL_UNIFORM_BUFFER, id);
+    ::glBufferData(
+      GL_UNIFORM_BUFFER,
+      static_cast<::GLsizeiptr>(bytes.size()),
+      bytes.data(),
+      GL_STATIC_DRAW
+    );
+  }
+  ::glBindBuffer(GL_UNIFORM_BUFFER, 0u);
+
+  return bindings;
 }
 
 auto alloy::render::gl::device::make_bound_texture(const texture_slot& slot)
@@ -805,6 +880,16 @@ auto alloy::render::gl::device::make_bound_texture(const texture_slot& slot)
     .texture = slot.texture,
     .sampler = m_samplers.find_or_create(slot.sampler),
   };
+}
+
+auto alloy::render::gl::device::bind_material(
+  const material_bindings& bindings
+) const noexcept -> void
+{
+  for (const auto& buffer : bindings.uniform_buffers) {
+    ::glBindBufferBase(GL_UNIFORM_BUFFER, buffer.binding(), buffer.id());
+  }
+  bind_textures(bindings.textures);
 }
 
 auto alloy::render::gl::device::bind_textures(
@@ -931,41 +1016,46 @@ auto alloy::render::gl::device::do_create_material(const material_spec& spec)
   if (!resolved) {
     return core::fail(std::move(resolved).error());
   }
+  auto shaded = make_material_bindings(spec.program, *resolved);
+  if (!shaded) {
+    return core::fail(std::move(shaded).error());
+  }
 
-  auto entry = material_entry{
-    .program = spec.program,
-    .uniform_buffers = {},
-    .textures = {},
-  };
-
-  entry.textures.reserve(resolved->textures().size());
-  for (const auto& slot : resolved->textures()) {
-    auto bound = make_bound_texture(slot);
-    if (!bound) {
-      return core::fail(std::move(bound).error());
+  auto depth = core::optional<material_bindings>{};
+  if (!spec.depth_program.is_null()) {
+    const auto* const depth_program = m_programs.find(spec.depth_program);
+    if (depth_program == nullptr) {
+      return core::fail(stale("depth program has been disposed"));
     }
-    entry.textures.push_back(*bound);
-  }
-
-  entry.uniform_buffers.reserve(resolved->uniform_blocks().size());
-  for (const auto& block : resolved->uniform_blocks()) {
-    const auto bytes = pack_uniform_block(block);
-
-    auto id = ::GLuint{};
-    ::glGenBuffers(1, &id);
-    entry.uniform_buffers.emplace_back(uniform_buffer_point(block.binding), id);
-
-    ::glBindBuffer(GL_UNIFORM_BUFFER, id);
-    ::glBufferData(
-      GL_UNIFORM_BUFFER,
-      static_cast<::GLsizeiptr>(bytes.size()),
-      bytes.data(),
-      GL_STATIC_DRAW
+    // Both programs draw the same instances
+    auto checked = check_same_instance_inputs(
+      depth_program->layout,
+      program->layout
     );
-  }
-  ::glBindBuffer(GL_UNIFORM_BUFFER, 0u);
+    if (!checked) {
+      return core::fail(std::move(checked).error());
+    }
 
-  return m_materials.insert(std::move(entry));
+    auto depth_resolved = resolved_parameters::from_declared_parameters(
+      depth_program->layout,
+      spec.parameters
+    );
+    if (!depth_resolved) {
+      return core::fail(std::move(depth_resolved).error());
+    }
+    auto made = make_material_bindings(spec.depth_program, *depth_resolved);
+    if (!made) {
+      return core::fail(std::move(made).error());
+    }
+    depth = std::move(made).value();
+  }
+
+  return m_materials.insert(
+    material_entry{
+      .shaded = std::move(shaded).value(),
+      .depth = std::move(depth),
+    }
+  );
 }
 
 auto alloy::render::gl::device::do_create_mesh(const render::mesh& mesh)
@@ -1004,7 +1094,7 @@ auto alloy::render::gl::device::do_create_model(const model_spec& spec)
     if (material == nullptr) {
       return core::fail(stale("material has been disposed"));
     }
-    const auto* const program = m_programs.find(material->program);
+    const auto* const program = m_programs.find(material->shaded.program);
     if (program == nullptr) {
       return core::fail(stale("program has been disposed"));
     }
@@ -1021,9 +1111,25 @@ auto alloy::render::gl::device::do_create_model(const model_spec& spec)
       return core::fail(std::move(checked).error());
     }
 
+    // The material already checked the depth program's instance inputs
+    // against its program, so only its vertex inputs are left to check
+    auto depth_program = program_handle{};
+    if (material->depth.has_value()) {
+      depth_program = material->depth->program;
+      const auto* const depth = m_programs.find(depth_program);
+      if (depth == nullptr) {
+        return core::fail(stale("depth program has been disposed"));
+      }
+      auto provided = check_vertex_inputs(depth->layout, components);
+      if (!provided) {
+        return core::fail(std::move(provided).error());
+      }
+    }
+
     entry.parts.push_back(
       model_part{
-        .program = material->program,
+        .program = material->shaded.program,
+        .depth_program = depth_program,
         .material = spec.materials[i],
         .submesh = static_cast<std::uint32_t>(i),
       }
@@ -1203,4 +1309,27 @@ auto alloy::render::gl::device::instance_buffer::id()
   const noexcept -> ::GLuint
 {
   return m_id;
+}
+
+//==============================================================================
+// struct : device::material_entry
+//==============================================================================
+
+auto alloy::render::gl::device::material_entry::bindings(pass_kind kind)
+  const noexcept -> const material_bindings&
+{
+  switch (kind) {
+    case pass_kind::shaded: {
+      return shaded;
+    }
+    case pass_kind::depth: {
+      // Only the parts of materials with a depth program are drawn in depth
+      // passes
+      if (depth.has_value()) {
+        return *depth;
+      }
+      break;
+    }
+  }
+  core::compiler::unreachable();
 }

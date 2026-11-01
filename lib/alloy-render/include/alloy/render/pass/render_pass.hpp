@@ -22,9 +22,23 @@
 #include "alloy/core/utilities/not_null.hpp"
 #include "alloy/core/utilities/optional.hpp"
 
-#include <span> // std::span
+#include <cstdint> // std::uint8_t
+#include <span>    // std::span
 
 namespace alloy::render {
+
+  //////////////////////////////////////////////////////////////////////////////
+  /// \brief What a pass draws, which decides the program each material is
+  ///        drawn with
+  //////////////////////////////////////////////////////////////////////////////
+  enum class pass_kind : std::uint8_t {
+    /// Colors and depths are drawn, with the program of each material
+    shaded,
+
+    /// Only depths are drawn, with the depth program of each material.
+    /// Materials without a depth program are not drawn.
+    depth,
+  };
 
   //////////////////////////////////////////////////////////////////////////////
   /// \brief Everything a device needs to draw a batch into a surface
@@ -48,6 +62,9 @@ namespace alloy::render {
     /// The depth to clear the surface to before drawing, or null to keep
     /// what the surface already holds
     core::optional<float> clear_depth;
+
+    /// What the pass draws
+    pass_kind kind = pass_kind::shaded;
   };
 
 } // namespace alloy::render

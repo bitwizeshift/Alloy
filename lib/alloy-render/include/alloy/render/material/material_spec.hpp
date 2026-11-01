@@ -36,6 +36,10 @@ namespace alloy::render {
   /// uniform buffers and textures they name belong to the material. Uniform
   /// buffer members without a parameter are zeroed.
   ///
+  /// A material may also have a depth program, which draws it in passes that
+  /// only draw depths, such as the pass that draws a shadow map. A material
+  /// without one is not drawn in those passes at all.
+  ///
   /// The spec only views its parameters, which must outlive the call that
   /// creates the material.
   //////////////////////////////////////////////////////////////////////////////
@@ -45,8 +49,15 @@ namespace alloy::render {
     /// material
     program_handle program;
 
-    /// The values bound to the program
+    /// The values bound to the program, every one of which must name a
+    /// resource of `program`
     std::span<const shader_parameter> parameters;
+
+    /// The program that the material draws with in depth passes, or null if
+    /// the material is not drawn in them. It is given those of `parameters`
+    /// that name its own resources, must declare the same instance inputs as
+    /// `program`, and must outlive the material.
+    program_handle depth_program = {};
   };
 
 } // namespace alloy::render

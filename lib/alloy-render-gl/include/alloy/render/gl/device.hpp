@@ -25,6 +25,7 @@
 
 #include "alloy/core/containers/vector.hpp"
 #include "alloy/core/utilities/not_null.hpp"
+#include "alloy/core/utilities/optional.hpp"
 #include "alloy/core/utilities/result.hpp"
 
 #include "alloy/render/device.hpp"
@@ -207,13 +208,32 @@ namespace alloy::render::gl {
     };
 
     ///////////////////////////////////////////////////////////////////////////
-    /// \brief The objects that a material binds when it is drawn with
+    /// \brief A program that a material draws with, along with the objects
+    ///        the material binds when it is drawn with that program
     ///////////////////////////////////////////////////////////////////////////
-    struct material_entry
+    struct material_bindings
     {
       program_handle program;
       core::vector<uniform_buffer> uniform_buffers;
       core::vector<bound_texture> textures;
+    };
+
+    ///////////////////////////////////////////////////////////////////////////
+    /// \brief What a material binds in each kind of pass that draws it
+    ///////////////////////////////////////////////////////////////////////////
+    struct material_entry
+    {
+      material_bindings shaded;
+      /// What the material binds in depth passes, or null if it is not drawn
+      /// in them
+      core::optional<material_bindings> depth;
+
+      /// \brief Gets what the material binds in a pass of kind \p kind
+      ///
+      /// \pre the material is drawn in passes of kind \p kind
+      /// \param kind the kind of pass
+      /// \return the bindings
+      auto bindings(pass_kind kind) const noexcept -> const material_bindings&;
     };
 
     ///////////////////////////////////////////////////////////////////////////
@@ -222,6 +242,9 @@ namespace alloy::render::gl {
     struct model_part
     {
       program_handle program;
+      /// The program that draws the part in depth passes, or null if the part
+      /// is not drawn in them
+      program_handle depth_program;
       material_handle material;
       std::uint32_t submesh;
     };
@@ -324,10 +347,10 @@ namespace alloy::render::gl {
     //--------------------------------------------------------------------------
   private:
 
-    /// \brief Fills the draw list with every draw of \p batch, sorted so that
-    ///        draws sharing a program, then a material, then a mesh, are
-    ///        adjacent
-    auto sort_draws(const render_batch& batch) -> void;
+    /// \brief Fills the draw list with every draw of \p batch in a pass of
+    ///        kind \p kind, sorted so that draws sharing a program, then a
+    ///        material, then a mesh, are adjacent
+    auto sort_draws(const render_batch& batch, pass_kind kind) -> void;
 
     /// \brief Resolves \p globals against the engine's global resources,
     ///        uploading and binding them for every draw that follows into
@@ -337,13 +360,26 @@ namespace alloy::render::gl {
       std::span<const shader_parameter> globals
     ) -> core::result<void, render_error>;
 
-    /// \brief Checks that no material in the draw list samples a texture
-    ///        that \p surface draws into
-    auto check_unsampled(const bound_surface& surface)
+    /// \brief Checks that no material in the draw list of a pass of kind
+    ///        \p kind samples a texture that \p surface draws into
+    auto check_unsampled(const bound_surface& surface, pass_kind kind)
       const -> core::result<void, render_error>;
 
-    /// \brief Binds the uniform buffers and textures of \p material
-    auto bind_material(const material_entry& material) const noexcept -> void;
+    /// \brief Creates what a material binds when it draws with \p program,
+    ///        given its \p parameters resolved against that program
+    ///
+    /// \param program the program that the material draws with
+    /// \param parameters the material's parameters, resolved against
+    ///        \p program
+    /// \return the bindings on success
+    auto make_material_bindings(
+      program_handle program,
+      const resolved_parameters& parameters
+    ) -> core::result<material_bindings, render_error>;
+
+    /// \brief Binds the uniform buffers and textures of \p bindings
+    auto bind_material(const material_bindings& bindings)
+      const noexcept -> void;
 
     /// \brief Checks that the texture of \p slot exists and has the
     ///        dimension it is sampled with, and gets how it is bound

@@ -275,4 +275,73 @@ TEST_CASE("resolved_parameters::from_parameters(...)", "[factory][static]") {
   }
 }
 
+TEST_CASE("resolved_parameters::from_declared_parameters(...)",
+          "[factory][static]") {
+  // Arrange
+  const auto layout = make_layout();
+
+  SECTION("Undeclared name") {
+    // Arrange
+    const auto parameters = std::array{
+      shader_parameter{"specular", 0.5f},
+    };
+
+    // Act
+    const auto result = resolved_parameters::from_declared_parameters(
+      layout,
+      parameters
+    );
+
+    // Assert
+    REQUIRE(result.has_value());
+  }
+  SECTION("Binds a declared value beside an undeclared one") {
+    // Arrange
+    const auto parameters = std::array{
+      shader_parameter{"specular", 0.5f},
+      shader_parameter{"shininess", 0.5f},
+    };
+
+    // Act
+    const auto result = resolved_parameters::from_declared_parameters(
+      layout,
+      parameters
+    );
+
+    // Assert
+    REQUIRE(result->uniform_blocks()[0].values[0].offset == 16u);
+  }
+  SECTION("Binds a declared texture beside an undeclared one") {
+    // Arrange
+    const auto parameters = std::array{
+      shader_parameter{"specular", 0.5f},
+      shader_parameter{"albedo", texture_binding{}},
+    };
+
+    // Act
+    const auto result = resolved_parameters::from_declared_parameters(
+      layout,
+      parameters
+    );
+
+    // Assert
+    REQUIRE(result->textures().size() == 1u);
+  }
+  SECTION("Value of the wrong type for its member") {
+    // Arrange
+    const auto parameters = std::array{
+      shader_parameter{"diffuse", 0.5f},
+    };
+
+    // Act
+    const auto result = resolved_parameters::from_declared_parameters(
+      layout,
+      parameters
+    );
+
+    // Assert
+    REQUIRE(result.error().code() == render_errc::parameter_type_mismatch);
+  }
+}
+
 } // namespace alloy::render::test

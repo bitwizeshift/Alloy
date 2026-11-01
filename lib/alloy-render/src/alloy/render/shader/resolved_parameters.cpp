@@ -105,6 +105,10 @@ public:
 
   explicit parameter_builder(const program_layout* layout) noexcept;
 
+  /// \brief Checks whether \p name names a uniform member or resource of the
+  ///        layout
+  auto declares(core::string_view name) const noexcept -> bool;
+
   auto bind_uniform(
     core::string_view name,
     shader_data_type type,
@@ -129,6 +133,12 @@ parameter_builder::parameter_builder(const program_layout* layout) noexcept
     m_parameters{}
 {
 
+}
+
+auto parameter_builder::declares(core::string_view name) const noexcept -> bool
+{
+  return m_layout->find_member(name) != nullptr
+    || m_layout->find_resource(name).has_value();
 }
 
 auto parameter_builder::bind_uniform(
@@ -365,6 +375,15 @@ auto parameter_visitor::operator()(const texture_binding& value)
   return builder->bind_texture(name, value);
 }
 
+auto bind_parameter(parameter_builder& builder, const shader_parameter& parameter)
+  -> core::result<void, render_error>
+{
+  return std::visit(
+    parameter_visitor{parameter.name, &builder},
+    parameter.value
+  );
+}
+
 } // namespace <anonymous>
 } // namespace alloy::render
 
@@ -384,11 +403,30 @@ auto alloy::render::resolved_parameters::from_parameters(
   auto builder = parameter_builder{&layout};
 
   for (const auto& parameter : parameters) {
-    auto result = std::visit(
-      parameter_visitor{parameter.name, &builder},
-      parameter.value
-    );
-    if (!result) {
+    if (auto result = bind_parameter(builder, parameter); !result) {
+      return core::fail(std::move(result).error());
+    }
+  }
+
+  auto resolved = std::move(builder).finish();
+  return resolved_parameters{
+    std::move(resolved.uniform_blocks),
+    std::move(resolved.textures)
+  };
+}
+
+auto alloy::render::resolved_parameters::from_declared_parameters(
+  const program_layout& layout,
+  std::span<const shader_parameter> parameters
+) -> core::result<resolved_parameters, render_error>
+{
+  auto builder = parameter_builder{&layout};
+
+  for (const auto& parameter : parameters) {
+    if (!builder.declares(parameter.name)) {
+      continue;
+    }
+    if (auto result = bind_parameter(builder, parameter); !result) {
       return core::fail(std::move(result).error());
     }
   }
