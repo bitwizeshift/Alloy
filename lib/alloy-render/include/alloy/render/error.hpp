@@ -94,6 +94,9 @@ namespace alloy::render {
 
     /// The textures of a surface cannot be drawn into together
     incompatible_surface,
+
+    /// A render call would sample a texture of the surface it draws into
+    attachment_sampled,
   };
 
   /// \brief Gets the error category for `render_errc` values

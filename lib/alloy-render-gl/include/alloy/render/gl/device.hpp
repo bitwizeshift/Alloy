@@ -258,27 +258,35 @@ namespace alloy::render::gl {
     };
 
     ///////////////////////////////////////////////////////////////////////////
-    /// \brief A surface that draws into textures
+    /// \brief A surface that draws into a color texture, a depth texture, or
+    ///        both, the other of which is null
     ///////////////////////////////////////////////////////////////////////////
     struct texture_surface
     {
       gl::framebuffer framebuffer;
       surface_extent extent;
-      bool has_color;
-      bool has_depth;
+      texture_handle color;
+      texture_handle depth;
     };
 
     /// \brief Either kind of surface
     using surface_entry = std::variant<window_surface, texture_surface>;
 
     ///////////////////////////////////////////////////////////////////////////
-    /// \brief The properties of a surface that has been bound for drawing
+    /// \brief The properties of a surface that has been bound for drawing,
+    ///        along with the textures it draws into, which are null for a
+    ///        surface that does not draw into textures
     ///////////////////////////////////////////////////////////////////////////
     struct bound_surface
     {
       surface_extent extent;
       bool has_color;
       bool has_depth;
+      texture_handle color_texture;
+      texture_handle depth_texture;
+
+      /// \brief Queries whether this surface draws into \p texture
+      auto draws_into(texture_handle texture) const noexcept -> bool;
     };
 
     ///////////////////////////////////////////////////////////////////////////
@@ -322,9 +330,17 @@ namespace alloy::render::gl {
     auto sort_draws(const render_batch& batch) -> void;
 
     /// \brief Resolves \p globals against the engine's global resources,
-    ///        uploading and binding them for every draw that follows
-    auto bind_globals(std::span<const shader_parameter> globals)
-      -> core::result<void, render_error>;
+    ///        uploading and binding them for every draw that follows into
+    ///        \p surface
+    auto bind_globals(
+      const bound_surface& surface,
+      std::span<const shader_parameter> globals
+    ) -> core::result<void, render_error>;
+
+    /// \brief Checks that no material in the draw list samples a texture
+    ///        that \p surface draws into
+    auto check_unsampled(const bound_surface& surface)
+      const -> core::result<void, render_error>;
 
     /// \brief Binds the uniform buffers and textures of \p material
     auto bind_material(const material_entry& material) const noexcept -> void;

@@ -90,6 +90,9 @@ public:
       case render_errc::incompatible_surface: {
         return "incompatible surface textures";
       }
+      case render_errc::attachment_sampled: {
+        return "sampled texture is drawn into";
+      }
     }
     return "unknown render error " + std::to_string(error);
   }

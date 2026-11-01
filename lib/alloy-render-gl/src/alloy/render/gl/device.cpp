@@ -44,7 +44,7 @@
 
 #include <GL/glew.h>
 
-#include <algorithm> // std::equal, std::sort
+#include <algorithm> // std::any_of, std::equal, std::sort
 #include <cstddef>   // std::size_t
 #include <cstdint>   // std::uint32_t
 #include <span>      // std::span
@@ -417,6 +417,8 @@ struct alloy::render::gl::device::surface_binder
       .extent = surface.target->drawable_extent(),
       .has_color = true,
       .has_depth = true,
+      .color_texture = {},
+      .depth_texture = {},
     };
   }
 
@@ -425,8 +427,10 @@ struct alloy::render::gl::device::surface_binder
     ::glBindFramebuffer(GL_FRAMEBUFFER, surface.framebuffer.id());
     return bound_surface{
       .extent = surface.extent,
-      .has_color = surface.has_color,
-      .has_depth = surface.has_depth,
+      .has_color = !surface.color.is_null(),
+      .has_depth = !surface.depth.is_null(),
+      .color_texture = surface.color,
+      .depth_texture = surface.depth,
     };
   }
 };
@@ -447,6 +451,18 @@ struct alloy::render::gl::device::surface_presenter
     // Drawing into textures leaves nothing to present
   }
 };
+
+//==============================================================================
+// struct : device::bound_surface
+//==============================================================================
+
+auto alloy::render::gl::device::bound_surface::draws_into(
+  texture_handle texture
+) const noexcept -> bool
+{
+  return !texture.is_null()
+    && (texture == color_texture || texture == depth_texture);
+}
 
 //==============================================================================
 // class : device
@@ -518,7 +534,10 @@ auto alloy::render::gl::device::render(
   if (m_draws.empty()) {
     return {};
   }
-  if (auto applied = bind_globals(pass.globals); !applied) {
+  if (auto checked = check_unsampled(bound); !checked) {
+    return checked;
+  }
+  if (auto applied = bind_globals(bound, pass.globals); !applied) {
     return applied;
   }
   m_instances.upload(pass.batch->instance_data());
@@ -663,6 +682,7 @@ auto alloy::render::gl::device::sort_draws(const render_batch& batch) -> void
 }
 
 auto alloy::render::gl::device::bind_globals(
+  const bound_surface& surface,
   std::span<const shader_parameter> globals
 ) -> core::result<void, render_error>
 {
@@ -677,6 +697,9 @@ auto alloy::render::gl::device::bind_globals(
     auto bound = make_bound_texture(slot);
     if (!bound) {
       return core::fail(std::move(bound).error());
+    }
+    if (surface.draws_into(bound->texture)) {
+      return core::fail(render_error::make(render_errc::attachment_sampled));
     }
     textures.push_back(*bound);
   }
@@ -723,6 +746,38 @@ auto alloy::render::gl::device::bind_globals(
     ::glBindSampler(global.unit, 0u);
   }
   bind_textures(textures);
+  return {};
+}
+
+auto alloy::render::gl::device::check_unsampled(const bound_surface& surface)
+  const -> core::result<void, render_error>
+{
+  if (surface.color_texture.is_null() && surface.depth_texture.is_null()) {
+    return {};
+  }
+
+  // Draws are sorted by program and then material, so each material is
+  // checked once per run of draws that share it
+  auto previous = material_handle{};
+  for (const auto& draw : m_draws) {
+    if (draw.material == previous) {
+      continue;
+    }
+    previous = draw.material;
+
+    const auto* const material = m_materials.find(draw.material);
+    ALLOY_ASSERT(material != nullptr, "model outlived its material");
+    const auto sampled = std::any_of(
+      material->textures.begin(),
+      material->textures.end(),
+      [&](const bound_texture& bound) {
+        return surface.draws_into(bound.texture);
+      }
+    );
+    if (sampled) {
+      return core::fail(render_error::make(render_errc::attachment_sampled));
+    }
+  }
   return {};
 }
 
@@ -1029,8 +1084,8 @@ auto alloy::render::gl::device::do_create_surface(const surface_spec& spec)
       texture_surface{
         .framebuffer = std::move(created).value(),
         .extent = surface_extent{extent.width, extent.height},
-        .has_color = color != nullptr,
-        .has_depth = depth != nullptr,
+        .color = spec.color,
+        .depth = spec.depth,
       }
     }
   );
