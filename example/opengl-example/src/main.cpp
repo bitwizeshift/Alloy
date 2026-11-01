@@ -426,13 +426,13 @@ namespace {
       batch.add(sphere_model->get(), std::span{sphere});
 
       const auto globals = std::array{
-        render::shader_parameter{"view_projection", view_projection},
+        render::shader_parameter{"view.view_projection", view_projection},
         render::shader_parameter{"view.position", camera.translation()},
         render::shader_parameter{
           "point_light.position",
           core::vector3{light.source.x(), light.source.y(), light.source.z()}
         },
-        render::shader_parameter{"color", light.color},
+        render::shader_parameter{"point_light.color", light.color},
         render::shader_parameter{
           "attenuation",
           core::vector3{
@@ -441,8 +441,14 @@ namespace {
             light.attenuation.exponential
           }
         },
-        render::shader_parameter{"ambient_intensity", light.intensity.ambient},
-        render::shader_parameter{"diffuse_intensity", light.intensity.diffuse},
+        render::shader_parameter{
+          "point_light.ambient_intensity",
+          light.intensity.ambient
+        },
+        render::shader_parameter{
+          "point_light.diffuse_intensity",
+          light.intensity.diffuse
+        },
       };
 
       const auto rendered = device.render(

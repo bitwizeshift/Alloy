@@ -14,6 +14,7 @@
 #include "alloy/render/gl/surface/framebuffer.hpp"
 #include "alloy/render/gl/surface/presentation_target.hpp"
 #include "alloy/render/gl/texture/texture.hpp"
+#include "alloy/render/gl/texture/texture_format.hpp"
 
 #include "alloy/core/assert.hpp"
 #include "alloy/core/containers/vector.hpp"
@@ -38,6 +39,7 @@
 #include "alloy/render/shader/shader_data_type.hpp"
 #include "alloy/render/shader/shader_parameter.hpp"
 #include "alloy/render/surface/surface_spec.hpp"
+#include "alloy/render/texture/texture_dimension.hpp"
 #include "alloy/render/texture/texture_spec.hpp"
 
 #include <GL/glew.h>
@@ -308,6 +310,23 @@ struct uniform_buffer_size_visitor
   }
 };
 
+/// \brief Gets the dimension of a sampled texture resource, or null for any
+///        other kind of resource
+struct texture_dimension_visitor
+{
+  auto operator()(const uniform_buffer_layout&)
+    const noexcept -> core::optional<texture_dimension>
+  {
+    return core::null;
+  }
+
+  auto operator()(const sampled_texture_resource& texture)
+    const noexcept -> core::optional<texture_dimension>
+  {
+    return texture.dimension;
+  }
+};
+
 /// \brief How an instance input is read from the instance buffer, one
 ///        attribute location at a time
 struct attribute_format
@@ -561,6 +580,7 @@ alloy::render::gl::device::device(
     m_samplers{caps.max_anisotropy},
     m_globals{std::move(globals)},
     m_global_buffers{},
+    m_global_textures{},
     m_programs{},
     m_textures{},
     m_materials{},
@@ -573,6 +593,15 @@ alloy::render::gl::device::device(
   const auto resources = m_globals.resources();
   for (auto i = std::size_t{0u}; i < resources.size(); ++i) {
     const auto& resource = resources[i];
+    const auto dimension = std::visit(texture_dimension_visitor{}, resource.kind);
+    if (dimension.has_value()) {
+      m_global_textures.push_back(
+        global_texture_unit{
+          .unit = texture_unit(resource.binding),
+          .target = to_opengl_target(*dimension, sample_count::x1),
+        }
+      );
+    }
     const auto size = std::visit(uniform_buffer_size_visitor{}, resource.kind);
     if (!size.has_value()) {
       continue;
@@ -640,6 +669,16 @@ auto alloy::render::gl::device::bind_globals(
     return core::fail(std::move(resolved).error());
   }
 
+  auto textures = core::vector<bound_texture>{};
+  textures.reserve(resolved->textures().size());
+  for (const auto& slot : resolved->textures()) {
+    auto bound = make_bound_texture(slot);
+    if (!bound) {
+      return core::fail(std::move(bound).error());
+    }
+    textures.push_back(*bound);
+  }
+
   const auto blocks = resolved->uniform_blocks();
   for (const auto& global : m_global_buffers) {
     const auto unsupplied = uniform_block{
@@ -673,6 +712,15 @@ auto alloy::render::gl::device::bind_globals(
     );
   }
   ::glBindBuffer(GL_UNIFORM_BUFFER, 0u);
+
+  // Units that this call supplies no texture for would otherwise keep
+  // whatever an earlier call bound to them
+  for (const auto& global : m_global_textures) {
+    ::glActiveTexture(GL_TEXTURE0 + global.unit);
+    ::glBindTexture(global.target, 0u);
+    ::glBindSampler(global.unit, 0u);
+  }
+  bind_textures(textures);
   return {};
 }
 
@@ -682,9 +730,33 @@ auto alloy::render::gl::device::bind_material(const material_entry& material)
   for (const auto& buffer : material.uniform_buffers) {
     ::glBindBufferBase(GL_UNIFORM_BUFFER, buffer.binding(), buffer.id());
   }
-  for (const auto& bound : material.textures) {
+  bind_textures(material.textures);
+}
+
+auto alloy::render::gl::device::make_bound_texture(const texture_slot& slot)
+  -> core::result<bound_texture, render_error>
+{
+  const auto* const texture = m_textures.find(slot.texture);
+  if (texture == nullptr) {
+    return core::fail(stale("texture has been disposed"));
+  }
+  if (texture->dimension() != slot.dimension) {
+    return core::fail(render_error::make(render_errc::dimension_mismatch));
+  }
+  return bound_texture{
+    .unit = texture_unit(slot.binding),
+    .texture = slot.texture,
+    .sampler = m_samplers.find_or_create(slot.sampler),
+  };
+}
+
+auto alloy::render::gl::device::bind_textures(
+  std::span<const bound_texture> textures
+) const noexcept -> void
+{
+  for (const auto& bound : textures) {
     const auto* const texture = m_textures.find(bound.texture);
-    ALLOY_ASSERT(texture != nullptr, "material outlived its texture");
+    ALLOY_ASSERT(texture != nullptr, "texture was disposed while bound");
 
     ::glActiveTexture(GL_TEXTURE0 + bound.unit);
     ::glBindTexture(texture->target(), texture->id());
@@ -811,24 +883,11 @@ auto alloy::render::gl::device::do_create_material(const material_spec& spec)
 
   entry.textures.reserve(resolved->textures().size());
   for (const auto& slot : resolved->textures()) {
-    const auto* const texture = m_textures.find(slot.texture);
-    if (texture == nullptr) {
-      return core::fail(
-        render_error::make(render_errc::stale_handle, "texture has been disposed")
-      );
+    auto bound = make_bound_texture(slot);
+    if (!bound) {
+      return core::fail(std::move(bound).error());
     }
-    if (texture->dimension() != slot.dimension) {
-      return core::fail(
-        render_error::make(render_errc::dimension_mismatch)
-      );
-    }
-    entry.textures.push_back(
-      bound_texture{
-        .unit = texture_unit(slot.binding),
-        .texture = slot.texture,
-        .sampler = m_samplers.find_or_create(slot.sampler),
-      }
-    );
+    entry.textures.push_back(*bound);
   }
 
   entry.uniform_buffers.reserve(resolved->uniform_blocks().size());

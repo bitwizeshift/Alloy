@@ -37,6 +37,7 @@
 #include "alloy/render/resource/handle_pool.hpp"
 #include "alloy/render/shader/program_layout.hpp"
 #include "alloy/render/shader/program_spec.hpp"
+#include "alloy/render/shader/resolved_parameters.hpp"
 #include "alloy/render/shader/shader_data_type.hpp"
 #include "alloy/render/shader/shader_parameter.hpp"
 #include "alloy/render/surface/surface_spec.hpp"
@@ -148,6 +149,17 @@ namespace alloy::render::gl {
     };
 
     ///////////////////////////////////////////////////////////////////////////
+    /// \brief A texture that is bound for drawing, along with the texture
+    ///        unit and sampler object it is bound with
+    ///////////////////////////////////////////////////////////////////////////
+    struct bound_texture
+    {
+      std::uint32_t unit;
+      texture_handle texture;
+      ::GLuint sampler;
+    };
+
+    ///////////////////////////////////////////////////////////////////////////
     /// \brief The buffer of one of the engine's global uniform buffers, along
     ///        with the index of its resource in the global layout and its
     ///        size
@@ -157,6 +169,16 @@ namespace alloy::render::gl {
       std::uint32_t resource_index;
       std::uint32_t byte_size;
       uniform_buffer buffer;
+    };
+
+    ///////////////////////////////////////////////////////////////////////////
+    /// \brief The texture unit of one of the engine's global textures, along
+    ///        with the target that its textures are bound to
+    ///////////////////////////////////////////////////////////////////////////
+    struct global_texture_unit
+    {
+      std::uint32_t unit;
+      ::GLenum target;
     };
 
     ///////////////////////////////////////////////////////////////////////////
@@ -182,17 +204,6 @@ namespace alloy::render::gl {
     private:
 
       ::GLuint m_id;
-    };
-
-    ///////////////////////////////////////////////////////////////////////////
-    /// \brief A texture that a material binds, along with the texture unit
-    ///        and sampler object it is bound with
-    ///////////////////////////////////////////////////////////////////////////
-    struct bound_texture
-    {
-      std::uint32_t unit;
-      texture_handle texture;
-      ::GLuint sampler;
     };
 
     ///////////////////////////////////////////////////////////////////////////
@@ -316,6 +327,15 @@ namespace alloy::render::gl {
     /// \brief Binds the uniform buffers and textures of \p material
     auto bind_material(const material_entry& material) const noexcept -> void;
 
+    /// \brief Checks that the texture of \p slot exists and has the
+    ///        dimension it is sampled with, and gets how it is bound
+    auto make_bound_texture(const texture_slot& slot)
+      -> core::result<bound_texture, render_error>;
+
+    /// \brief Binds each of \p textures to its texture unit
+    auto bind_textures(std::span<const bound_texture> textures)
+      const noexcept -> void;
+
     /// \brief Points the instance inputs of \p model at the instances of
     ///        \p entry in the instance buffer
     auto bind_instances(const model_entry& model, const batch_entry& entry)
@@ -355,6 +375,7 @@ namespace alloy::render::gl {
     sampler_cache m_samplers;
     program_layout m_globals;
     core::vector<global_buffer> m_global_buffers;
+    core::vector<global_texture_unit> m_global_textures;
     handle_pool<program_tag, program_entry> m_programs;
     handle_pool<texture_tag, texture> m_textures;
     handle_pool<material_tag, material_entry> m_materials;
