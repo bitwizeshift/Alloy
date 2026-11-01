@@ -5,6 +5,7 @@
 #include "sdl_window_target.hpp"
 #include "shaders.hpp"
 
+#include <alloy/core/geometry/frustum.hpp>
 #include <alloy/core/geometry/point/point2.hpp>
 #include <alloy/core/geometry/point/point3.hpp>
 #include <alloy/core/intrinsics.hpp>
@@ -27,6 +28,7 @@
 #include <alloy/platform/window.hpp>
 
 #include <alloy/render/error.hpp>
+#include <alloy/render/material/depth_compare.hpp>
 #include <alloy/render/material/material_spec.hpp>
 #include <alloy/render/mesh/3d/cube_builder.hpp>
 #include <alloy/render/mesh/3d/polygon_3d_builder.hpp>
@@ -40,6 +42,7 @@
 #include <alloy/render/shader/shader_data_type.hpp>
 #include <alloy/render/shader/shader_parameter.hpp>
 #include <alloy/render/shader/shader_stage.hpp>
+#include <alloy/render/surface/surface_spec.hpp>
 #include <alloy/render/texture/sampler_state.hpp>
 #include <alloy/render/texture/texture_dimension.hpp>
 #include <alloy/render/texture/texture_format.hpp>
@@ -132,6 +135,10 @@ namespace {
     render::uniform_member{"alpha_cutoff", data_type::float1, 16u},
   };
 
+  constexpr auto sprite_depth_material_members = std::array{
+    render::uniform_member{"alpha_cutoff", data_type::float1, 0u},
+  };
+
   constexpr auto position_input = render::vertex_input{
     "position",
     render::attribute_locations::positions,
@@ -157,6 +164,8 @@ namespace {
   };
 
   constexpr auto sprite_vertex_inputs = std::array{position_input, uv_input};
+
+  constexpr auto mesh_depth_vertex_inputs = std::array{position_input};
 
   // Every mesh attribute is read from a location below 8
   constexpr auto instance_inputs = std::array{
@@ -217,6 +226,24 @@ namespace {
     },
   };
 
+  constexpr auto sprite_depth_resources = std::array{
+    render::program_resource{
+      .name = "material",
+      .stages = fragment_stage,
+      .kind = render::uniform_buffer_resource{
+        16u,
+        sprite_depth_material_members
+      },
+      .binding = material_binding,
+    },
+    render::program_resource{
+      .name = "sprite",
+      .stages = fragment_stage,
+      .kind = render::sampled_texture_resource{render::texture_dimension::d2},
+      .binding = material_texture_binding,
+    },
+  };
+
   //----------------------------------------------------------------------------
   // Scene
   //----------------------------------------------------------------------------
@@ -239,6 +266,26 @@ namespace {
     .wrap_v = render::texture_wrap::clamp_to_edge,
     .wrap_w = render::texture_wrap::clamp_to_edge,
   };
+
+  /// \brief How the shadow map is sampled: each lookup compares a depth
+  ///        against the map, and anything outside of the map is lit
+  constexpr auto shadow_sampler = render::sampler_state{
+    .min_filter = render::texture_filter::linear,
+    .mag_filter = render::texture_filter::linear,
+    .mip_filter = render::mipmap_filter::none,
+    .wrap_u = render::texture_wrap::clamp_to_border,
+    .wrap_v = render::texture_wrap::clamp_to_border,
+    .wrap_w = render::texture_wrap::clamp_to_border,
+    .border = render::border_color::opaque_white,
+    .compare = render::depth_compare::less_equal,
+  };
+
+  /// \brief The width and height of the sun's shadow map, in texels
+  constexpr auto shadow_map_size = std::uint32_t{2048u};
+
+  /// \brief How far beyond what the camera sees, toward the sun, that
+  ///        something may stand and still cast a shadow into view
+  constexpr auto caster_reach = 10.0f;
 
   constexpr auto sprite_width = std::uint32_t{8u};
   constexpr auto sprite_height = std::uint32_t{12u};
@@ -419,6 +466,34 @@ namespace {
     return instance{transform.to_matrix4()};
   }
 
+  /// \brief Gets the transformation into the clip space of the shadow map of
+  ///        a sun shining in \p direction, which covers everything seen
+  ///        through \p view_projection
+  auto sun_view_projection(
+    const core::vector3& direction,
+    const core::matrix4& view_projection
+  ) -> core::matrix4
+  {
+    // The sun's view stays at the origin, rather than following the camera,
+    // so that only the volume moves as the camera does and can be snapped
+    auto sun = core::camera{};
+    sun.look_at(direction);
+    const auto sun_view = sun.to_matrix4();
+
+    const auto corners = core::frustum::from_matrix(view_projection).corners();
+    const auto fitted = core::view_volume::enclosing(sun_view, corners);
+    const auto volume = core::view_volume::make(
+      fitted.horizontal(),
+      fitted.vertical(),
+      core::view_volume::depth_bounds{
+        fitted.depth().near - caster_reach,
+        fitted.depth().far
+      }
+    ).snapped(shadow_map_size, shadow_map_size);
+
+    return core::projection::orthographic(volume).to_matrix4() * sun_view;
+  }
+
   /// \brief Places a sprite, scaled to the proportions of its texture
   auto sprite_instance(const core::vector3& position) -> instance
   {
@@ -511,6 +586,80 @@ namespace {
       return report(sprite_program.error());
     }
 
+    const auto mesh_depth_stages = std::array{
+      render::shader_stage_spec{
+        render::shader_stage::vertex,
+        as_bytecode(alloy::example::mesh_depth_vertex),
+        "main"
+      },
+      render::shader_stage_spec{
+        render::shader_stage::fragment,
+        as_bytecode(alloy::example::mesh_depth_fragment),
+        "main"
+      },
+    };
+    const auto sprite_depth_stages = std::array{
+      render::shader_stage_spec{
+        render::shader_stage::vertex,
+        as_bytecode(alloy::example::sprite_depth_vertex),
+        "main"
+      },
+      render::shader_stage_spec{
+        render::shader_stage::fragment,
+        as_bytecode(alloy::example::sprite_depth_fragment),
+        "main"
+      },
+    };
+
+    const auto mesh_depth_program = device.create_program(
+      render::program_spec{
+        .name = "mesh_depth",
+        .stages = mesh_depth_stages,
+        .vertex_inputs = mesh_depth_vertex_inputs,
+        .resources = {},
+        .instance_inputs = instance_inputs,
+      }
+    );
+    if (!mesh_depth_program) {
+      return report(mesh_depth_program.error());
+    }
+    const auto sprite_depth_program = device.create_program(
+      render::program_spec{
+        .name = "sprite_depth",
+        .stages = sprite_depth_stages,
+        .vertex_inputs = sprite_vertex_inputs,
+        .resources = sprite_depth_resources,
+        .instance_inputs = instance_inputs,
+      }
+    );
+    if (!sprite_depth_program) {
+      return report(sprite_depth_program.error());
+    }
+
+    // Shadow map
+
+    const auto shadow_spec = render::texture_spec::render_target(
+      render::texture_format::depth32_float,
+      shadow_map_size,
+      shadow_map_size
+    );
+    if (!shadow_spec) {
+      return report(shadow_spec.error());
+    }
+    const auto shadow_texture = device.create_texture(*shadow_spec);
+    if (!shadow_texture) {
+      return report(shadow_texture.error());
+    }
+    const auto shadow_surface = device.create_surface(
+      render::surface_spec{
+        .color = {},
+        .depth = shadow_texture->get(),
+      }
+    );
+    if (!shadow_surface) {
+      return report(shadow_surface.error());
+    }
+
     // Textures
 
     const auto face_spec = render::texture_spec::texture_2d(
@@ -552,7 +701,11 @@ namespace {
       render::shader_parameter{"specular", 0.5f},
     };
     const auto cube_material = device.create_material(
-      render::material_spec{textured_program->get(), cube_parameters}
+      render::material_spec{
+        textured_program->get(),
+        cube_parameters,
+        mesh_depth_program->get()
+      }
     );
     if (!cube_material) {
       return report(cube_material.error());
@@ -567,7 +720,11 @@ namespace {
       render::shader_parameter{"specular", 1.0f},
     };
     const auto sphere_material = device.create_material(
-      render::material_spec{color_program->get(), sphere_parameters}
+      render::material_spec{
+        color_program->get(),
+        sphere_parameters,
+        mesh_depth_program->get()
+      }
     );
     if (!sphere_material) {
       return report(sphere_material.error());
@@ -578,6 +735,7 @@ namespace {
       render::shader_parameter{"shininess", 8.0f},
       render::shader_parameter{"specular", 0.0f},
     };
+    // The ground has no depth program, since nothing is beneath it to shadow
     const auto ground_material = device.create_material(
       render::material_spec{color_program->get(), ground_parameters}
     );
@@ -594,7 +752,11 @@ namespace {
       render::shader_parameter{"alpha_cutoff", 0.5f},
     };
     const auto sprite_material = device.create_material(
-      render::material_spec{sprite_program->get(), sprite_parameters}
+      render::material_spec{
+        sprite_program->get(),
+        sprite_parameters,
+        sprite_depth_program->get()
+      }
     );
     if (!sprite_material) {
       return report(sprite_material.error());
@@ -697,7 +859,7 @@ namespace {
           -view_half_height,
           view_half_height,
           1.0f,
-          30.0f
+          24.0f
         )
       );
       const auto view = camera.to_matrix4();
@@ -711,13 +873,50 @@ namespace {
       batch.add(sphere_model->get(), std::span{sphere});
       batch.add(sprite_model->get(), std::span{sprites});
 
+      const auto light_direction = sun_direction(seconds.count());
+      const auto light_view_projection = sun_view_projection(
+        light_direction,
+        view_projection
+      );
+
+      // The same batch draws the shadow map, which leaves out the ground
+      // since its material has no depth program
+      const auto depth_globals = std::array{
+        render::shader_parameter{
+          "directional_shadow.view_projection",
+          light_view_projection
+        },
+        render::shader_parameter{
+          "directional_light.direction",
+          light_direction
+        },
+      };
+      const auto drew_shadows = device.render(
+        shadow_surface->get(),
+        render::render_pass{
+          .batch = &batch,
+          .globals = depth_globals,
+          .clear_color = core::null,
+          .clear_depth = 1.0f,
+          .kind = render::pass_kind::depth,
+        }
+      );
+      if (!drew_shadows) {
+        exit_code = report(drew_shadows.error());
+        break;
+      }
+
       const auto globals = std::array{
         render::shader_parameter{"view.view_projection", view_projection},
         render::shader_parameter{"view.view", view},
         render::shader_parameter{"view.position", camera.translation()},
         render::shader_parameter{
+          "directional_shadow.view_projection",
+          light_view_projection
+        },
+        render::shader_parameter{
           "directional_light.direction",
-          sun_direction(seconds.count())
+          light_direction
         },
         render::shader_parameter{"directional_light.color", sun_color},
         render::shader_parameter{
@@ -727,6 +926,10 @@ namespace {
         render::shader_parameter{
           "directional_light.diffuse_intensity",
           sun_diffuse_intensity
+        },
+        render::shader_parameter{
+          "shadow_map",
+          render::texture_binding{shadow_texture->get(), shadow_sampler}
         },
       };
 

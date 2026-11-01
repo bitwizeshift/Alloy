@@ -93,6 +93,47 @@ layout(std140) uniform directional_light
 } u_sun;
 )glsl";
 
+  /// \brief The engine's transformation into the clip space of the sun's
+  ///        shadow map
+  inline constexpr char shadow_block[] = R"glsl(
+layout(std140) uniform directional_shadow
+{
+  mat4 view_projection;
+} u_shadow;
+)glsl";
+
+  /// \brief How much of the sun reaches a point, from the depths in the
+  ///        sun's shadow map
+  ///
+  /// The point is pushed out along its normal before it is looked up, further
+  /// on surfaces that face away from the sun, so that a surface does not
+  /// shadow itself where the map's texels are coarser than its slope. The
+  /// nine nearest comparisons are averaged to soften the shadow's edge.
+  inline constexpr char shadowing[] = R"glsl(
+uniform sampler2DShadow shadow_map;
+
+float shadow_at(vec3 world_position, vec3 normal)
+{
+  float slope = 1.0 - clamp(dot(normal, -u_sun.direction), 0.0, 1.0);
+  vec3 offset = normal * (0.02 + 0.06 * slope);
+  vec4 clip = u_shadow.view_projection * vec4(world_position + offset, 1.0);
+  vec3 coord = (clip.xyz / clip.w) * 0.5 + 0.5;
+  if (coord.z > 1.0) {
+    return 1.0;
+  }
+
+  vec2 texel = 1.0 / vec2(textureSize(shadow_map, 0));
+  float lit = 0.0;
+  for (int x = -1; x <= 1; ++x) {
+    for (int y = -1; y <= 1; ++y) {
+      vec2 at = coord.xy + vec2(x, y) * texel;
+      lit += texture(shadow_map, vec3(at, coord.z - 0.001));
+    }
+  }
+  return lit / 9.0;
+}
+)glsl";
+
   /// \brief The body of the vertex stage shared by the lit programs, which
   ///        places each instance with its model matrix
   inline constexpr char lit_vertex_body[] = R"glsl(
@@ -142,7 +183,8 @@ vec3 shade(vec3 base, float shininess, float specular_weight)
 
   vec3 lit = u_sun.color.rgb * u_sun.diffuse_intensity
     * (diffuse * base + vec3(specular));
-  return u_sun.ambient_intensity * base + lit;
+  return u_sun.ambient_intensity * base
+    + lit * shadow_at(v_world_position, n);
 }
 )glsl";
 
@@ -189,6 +231,7 @@ in vec2 uv;
 in mat4 model;
 
 out vec2 v_uv;
+flat out vec3 v_foot;
 
 void main()
 {
@@ -203,12 +246,17 @@ void main()
     + up * (position.y * size.y);
 
   v_uv = uv;
+  v_foot = anchor;
   gl_Position = u_view.view_projection * vec4(world, 1.0);
 }
 )glsl";
 
   /// \brief The body of the sprite's fragment stage, which draws the opaque
   ///        texels of its texture lit evenly by the sun
+  ///
+  /// The whole sprite is shadowed by what shadows its foot. The quad that
+  /// casts its shadow faces the sun rather than the camera, so looking up
+  /// each of its texels would have the sprite shadow itself.
   inline constexpr char sprite_fragment_body[] = R"glsl(
 layout(std140) uniform material
 {
@@ -219,6 +267,7 @@ layout(std140) uniform material
 uniform sampler2D sprite;
 
 in vec2 v_uv;
+flat in vec3 v_foot;
 
 out vec4 frag_color;
 
@@ -231,7 +280,81 @@ void main()
 
   vec3 base = texel.rgb * tint.rgb;
   vec3 lit = u_sun.color.rgb * u_sun.diffuse_intensity * base;
-  frag_color = vec4(u_sun.ambient_intensity * base + lit, 1.0);
+  float shadow = shadow_at(v_foot, vec3(0.0, 1.0, 0.0));
+  frag_color = vec4(u_sun.ambient_intensity * base + lit * shadow, 1.0);
+}
+)glsl";
+
+  /// \brief The body of the vertex stage that draws the depths of the lit
+  ///        models into the sun's shadow map
+  inline constexpr char mesh_depth_vertex_body[] = R"glsl(
+in vec3 position;
+in mat4 model;
+
+void main()
+{
+  gl_Position = u_shadow.view_projection * model * vec4(position, 1.0);
+}
+)glsl";
+
+  /// \brief The body of the fragment stage of the lit models' depths, which
+  ///        has nothing to do beyond the depth that is written for it
+  inline constexpr char mesh_depth_fragment_body[] = R"glsl(
+void main()
+{
+}
+)glsl";
+
+  /// \brief The body of the vertex stage that draws the depths of the
+  ///        sprites into the sun's shadow map
+  ///
+  /// The sprite stays upright, but is turned about the vertical axis to face
+  /// the sun rather than the camera, so that its shadow is its silhouette,
+  /// and is longer the lower the sun is.
+  inline constexpr char sprite_depth_vertex_body[] = R"glsl(
+in vec3 position;
+in vec2 uv;
+in mat4 model;
+
+out vec2 v_uv;
+
+void main()
+{
+  vec3 anchor = model[3].xyz;
+  vec2 size = vec2(length(model[0].xyz), length(model[1].xyz));
+
+  vec3 up = vec3(0.0, 1.0, 0.0);
+  vec3 forward = vec3(u_sun.direction.x, 0.0, u_sun.direction.z);
+  // A sun that is directly overhead faces no way in particular
+  vec3 right = (dot(forward, forward) > 1e-6)
+    ? normalize(cross(forward, up))
+    : vec3(1.0, 0.0, 0.0);
+  vec3 world = anchor
+    + right * (position.x * size.x)
+    + up * (position.y * size.y);
+
+  v_uv = uv;
+  gl_Position = u_shadow.view_projection * vec4(world, 1.0);
+}
+)glsl";
+
+  /// \brief The body of the fragment stage of the sprites' depths, which
+  ///        discards the same transparent texels that drawing them does
+  inline constexpr char sprite_depth_fragment_body[] = R"glsl(
+layout(std140) uniform material
+{
+  float alpha_cutoff;
+};
+
+uniform sampler2D sprite;
+
+in vec2 v_uv;
+
+void main()
+{
+  if (texture(sprite, v_uv).a < alpha_cutoff) {
+    discard;
+  }
 }
 )glsl";
 
@@ -247,6 +370,8 @@ void main()
     glsl_version,
     view_block,
     sun_block,
+    shadow_block,
+    shadowing,
     lighting,
     lit_textured_body
   );
@@ -256,6 +381,8 @@ void main()
     glsl_version,
     view_block,
     sun_block,
+    shadow_block,
+    shadowing,
     lighting,
     lit_color_body
   );
@@ -271,7 +398,36 @@ void main()
   inline constexpr auto sprite_fragment_source = concatenate(
     glsl_version,
     sun_block,
+    shadow_block,
+    shadowing,
     sprite_fragment_body
+  );
+
+  /// \brief The characters of the lit models' depth vertex stage
+  inline constexpr auto mesh_depth_vertex_source = concatenate(
+    glsl_version,
+    shadow_block,
+    mesh_depth_vertex_body
+  );
+
+  /// \brief The characters of the lit models' depth fragment stage
+  inline constexpr auto mesh_depth_fragment_source = concatenate(
+    glsl_version,
+    mesh_depth_fragment_body
+  );
+
+  /// \brief The characters of the sprites' depth vertex stage
+  inline constexpr auto sprite_depth_vertex_source = concatenate(
+    glsl_version,
+    sun_block,
+    shadow_block,
+    sprite_depth_vertex_body
+  );
+
+  /// \brief The characters of the sprites' depth fragment stage
+  inline constexpr auto sprite_depth_fragment_source = concatenate(
+    glsl_version,
+    sprite_depth_fragment_body
   );
 
   /// \brief The vertex stage of the lit programs
@@ -288,6 +444,26 @@ void main()
 
   /// \brief The fragment stage of the sprite
   inline constexpr auto sprite_fragment = as_source(sprite_fragment_source);
+
+  /// \brief The vertex stage that draws the lit models' depths
+  inline constexpr auto mesh_depth_vertex = as_source(
+    mesh_depth_vertex_source
+  );
+
+  /// \brief The fragment stage that draws the lit models' depths
+  inline constexpr auto mesh_depth_fragment = as_source(
+    mesh_depth_fragment_source
+  );
+
+  /// \brief The vertex stage that draws the sprites' depths
+  inline constexpr auto sprite_depth_vertex = as_source(
+    sprite_depth_vertex_source
+  );
+
+  /// \brief The fragment stage that draws the sprites' depths
+  inline constexpr auto sprite_depth_fragment = as_source(
+    sprite_depth_fragment_source
+  );
 
 } // namespace alloy::example
 
