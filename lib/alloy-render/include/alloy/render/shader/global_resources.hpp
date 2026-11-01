@@ -32,7 +32,8 @@ namespace alloy::render {
   /// \brief The members of the `view` block
   inline constexpr auto view_global_members = std::array{
     uniform_member{"view_projection", shader_data_type::float4x4, 0u},
-    uniform_member{"position", shader_data_type::float3, 64u},
+    uniform_member{"view", shader_data_type::float4x4, 64u},
+    uniform_member{"position", shader_data_type::float3, 128u},
   };
 
   /// \brief The members of the `point_light` block
@@ -61,7 +62,7 @@ namespace alloy::render {
   inline constexpr auto view_global = program_resource{
     .name = "view",
     .stages = shader_stages{shader_stage::vertex, shader_stage::fragment},
-    .kind = uniform_buffer_resource{80u, view_global_members},
+    .kind = uniform_buffer_resource{144u, view_global_members},
     .binding = shader_binding{global_group, 0u, core::null},
   };
 

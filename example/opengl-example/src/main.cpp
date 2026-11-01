@@ -416,8 +416,8 @@ namespace {
         aspect_ratio,
         core::view_volume::depth_bounds{0.1f, 100.0f}
       );
-      const auto view_projection = projection.to_matrix4()
-        * camera.to_matrix4();
+      const auto view = camera.to_matrix4();
+      const auto view_projection = projection.to_matrix4() * view;
 
       const auto cube = std::array{cube_instance(seconds.count())};
       const auto sphere = std::array{sphere_instance(seconds.count())};
@@ -427,6 +427,7 @@ namespace {
 
       const auto globals = std::array{
         render::shader_parameter{"view.view_projection", view_projection},
+        render::shader_parameter{"view.view", view},
         render::shader_parameter{"view.position", camera.translation()},
         render::shader_parameter{
           "point_light.position",

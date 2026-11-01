@@ -61,6 +61,7 @@ namespace alloy::example {
 layout(std140) uniform view
 {
   mat4 view_projection;
+  mat4 view;
   vec3 position;
 } u_view;
 
@@ -95,6 +96,7 @@ void main()
 layout(std140) uniform view
 {
   mat4 view_projection;
+  mat4 view;
   vec3 position;
 } u_view;
 
