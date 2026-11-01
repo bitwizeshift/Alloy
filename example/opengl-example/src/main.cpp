@@ -114,19 +114,6 @@ namespace {
 
   // Offsets follow the std140 rules, which the GLSL blocks are declared with
 
-  constexpr auto view_members = std::array{
-    render::uniform_member{"view_projection", data_type::float4x4, 0u},
-    render::uniform_member{"camera_position", data_type::float3, 64u},
-  };
-
-  constexpr auto environment_members = std::array{
-    render::uniform_member{"light_position", data_type::float3, 0u},
-    render::uniform_member{"ambient_intensity", data_type::float1, 12u},
-    render::uniform_member{"light_color", data_type::float4, 16u},
-    render::uniform_member{"attenuation", data_type::float3, 32u},
-    render::uniform_member{"diffuse_intensity", data_type::float1, 44u},
-  };
-
   constexpr auto textured_material_members = std::array{
     render::uniform_member{"shininess", data_type::float1, 0u},
   };
@@ -159,55 +146,27 @@ namespace {
     render::vertex_input{"model", 8u, render::shader_data_type::float4x4},
   };
 
-  constexpr auto both_stages = render::shader_stages{
-    render::shader_stage::vertex,
-    render::shader_stage::fragment,
-  };
-
-  constexpr auto view_resource = render::program_resource{
-    .name = "view",
-    .stages = both_stages,
-    .kind = render::uniform_buffer_resource{80u, view_members},
-    .binding = render::shader_binding{0u, 0u, core::null},
-    .scope = render::resource_scope::global,
-  };
-
-  constexpr auto environment_resource = render::program_resource{
-    .name = "environment",
-    .stages = render::shader_stages{render::shader_stage::fragment},
-    .kind = render::uniform_buffer_resource{48u, environment_members},
-    .binding = render::shader_binding{0u, 1u, core::null},
-    .scope = render::resource_scope::global,
-  };
-
   constexpr auto textured_resources = std::array{
-    view_resource,
-    environment_resource,
     render::program_resource{
       .name = "material",
       .stages = render::shader_stages{render::shader_stage::fragment},
       .kind = render::uniform_buffer_resource{16u, textured_material_members},
-      .binding = render::shader_binding{0u, 2u, core::null},
-      .scope = render::resource_scope::material,
+      .binding = render::shader_binding{render::material_group, 0u, core::null},
     },
     render::program_resource{
       .name = "albedo",
       .stages = render::shader_stages{render::shader_stage::fragment},
       .kind = render::sampled_texture_resource{render::texture_dimension::d2},
-      .binding = render::shader_binding{0u, 0u, core::null},
-      .scope = render::resource_scope::material,
+      .binding = render::shader_binding{render::material_group, 1u, core::null},
     },
   };
 
   constexpr auto color_resources = std::array{
-    view_resource,
-    environment_resource,
     render::program_resource{
       .name = "material",
       .stages = render::shader_stages{render::shader_stage::fragment},
       .kind = render::uniform_buffer_resource{32u, color_material_members},
-      .binding = render::shader_binding{0u, 2u, core::null},
-      .scope = render::resource_scope::material,
+      .binding = render::shader_binding{render::material_group, 0u, core::null},
     },
   };
 
@@ -468,12 +427,12 @@ namespace {
 
       const auto globals = std::array{
         render::shader_parameter{"view_projection", view_projection},
-        render::shader_parameter{"camera_position", camera.translation()},
+        render::shader_parameter{"view.position", camera.translation()},
         render::shader_parameter{
-          "light_position",
+          "point_light.position",
           core::vector3{light.source.x(), light.source.y(), light.source.z()}
         },
-        render::shader_parameter{"light_color", light.color},
+        render::shader_parameter{"color", light.color},
         render::shader_parameter{
           "attenuation",
           core::vector3{

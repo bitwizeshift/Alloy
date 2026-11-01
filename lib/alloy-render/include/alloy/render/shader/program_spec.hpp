@@ -74,13 +74,13 @@ namespace alloy::render {
   ///
   /// A binding is a property of the bytecode: it is the slot that the shader
   /// was compiled to read the resource from, and the device must place the
-  /// resource in that slot before drawing. Its values are only meaningful to
-  /// the device that consumes the bytecode.
+  /// resource in that slot before drawing.
   //////////////////////////////////////////////////////////////////////////////
   struct shader_binding
   {
-    /// The group that the binding belongs to, for devices that organize
-    /// bindings into groups. Zero otherwise.
+    /// The group that the binding belongs to, which is `global_group` for
+    /// the engine's global resources and `material_group` for the resources
+    /// that a program declares
     std::uint32_t group;
 
     /// The index of the binding within its group
@@ -133,18 +133,13 @@ namespace alloy::render {
     sampled_texture_resource
   >;
 
-  //////////////////////////////////////////////////////////////////////////////
-  /// \brief Whatever supplies the value of a resource
-  //////////////////////////////////////////////////////////////////////////////
-  enum class resource_scope {
-    /// The value is supplied by each material that draws with the program,
-    /// and does not change once the material is created
-    material,
+  /// \brief The binding group of the engine's global resources, whose values
+  ///        each render call supplies
+  inline constexpr auto global_group = std::uint32_t{0u};
 
-    /// The value is supplied by each render call, and is the same for
-    /// everything that the call draws, such as a camera or a set of lights
-    global,
-  };
+  /// \brief The binding group of the resources that a program declares, whose
+  ///        values each material supplies
+  inline constexpr auto material_group = std::uint32_t{1u};
 
   //////////////////////////////////////////////////////////////////////////////
   /// \brief A resource that the stages of a program read
@@ -162,9 +157,6 @@ namespace alloy::render {
 
     /// Where the bytecode expects the resource to be bound
     shader_binding binding;
-
-    /// Whatever supplies the value of the resource
-    resource_scope scope = resource_scope::material;
   };
 
   //////////////////////////////////////////////////////////////////////////////
@@ -184,7 +176,9 @@ namespace alloy::render {
     /// The inputs that the vertex stage reads, which advance once per vertex
     std::span<const vertex_input> vertex_inputs;
 
-    /// The resources that the stages read
+    /// The resources that the stages read, each bound in `material_group`.
+    /// The engine's global resources are not declared here; the stages read
+    /// them where `global_resources` binds them.
     std::span<const program_resource> resources;
 
     /// The inputs that the vertex stage reads, which advance once per

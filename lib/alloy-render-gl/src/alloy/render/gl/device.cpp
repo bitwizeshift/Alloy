@@ -4,6 +4,7 @@
 
 #include "alloy/render/gl/device.hpp"
 
+#include "shader/binding_point.hpp"
 #include "shader/shader_compiler.hpp"
 #include "shader/uniform_layout.hpp"
 #include "alloy/render/gl/capabilities.hpp"
@@ -30,6 +31,7 @@
 #include "alloy/render/model/model_spec.hpp"
 #include "alloy/render/pass/render_batch.hpp"
 #include "alloy/render/pass/render_pass.hpp"
+#include "alloy/render/shader/global_resources.hpp"
 #include "alloy/render/shader/program_layout.hpp"
 #include "alloy/render/shader/program_spec.hpp"
 #include "alloy/render/shader/resolved_parameters.hpp"
@@ -433,9 +435,15 @@ struct alloy::render::gl::device::surface_presenter
 // Static Factories
 //------------------------------------------------------------------------------
 
-auto alloy::render::gl::device::from_current_context() noexcept -> device
+auto alloy::render::gl::device::from_current_context() -> device
 {
-  return device{capabilities::from_current_context()};
+  auto globals = program_layout::from_resources(global_resources);
+  ALLOY_ASSERT(globals.has_value(), "the engine's globals are invalid");
+
+  return device{
+    capabilities::from_current_context(),
+    std::move(globals).value()
+  };
 }
 
 //------------------------------------------------------------------------------
@@ -489,8 +497,8 @@ auto alloy::render::gl::device::render(
   if (m_draws.empty()) {
     return {};
   }
-  if (auto uploaded = upload_globals(pass.globals); !uploaded) {
-    return uploaded;
+  if (auto applied = bind_globals(pass.globals); !applied) {
+    return applied;
   }
   m_instances.upload(pass.batch->instance_data());
 
@@ -512,7 +520,7 @@ auto alloy::render::gl::device::render(
     if (program == nullptr || draw.program != current.program) {
       program = m_programs.find(draw.program);
       ALLOY_ASSERT(program != nullptr, "model outlived its program");
-      bind_program(*program);
+      ::glUseProgram(program->program.id());
       material = nullptr;
     }
     if (material == nullptr || draw.material != current.material) {
@@ -546,9 +554,13 @@ auto alloy::render::gl::device::present(surface_handle surface) -> void
 // Private Constructors
 //------------------------------------------------------------------------------
 
-alloy::render::gl::device::device(const capabilities& caps) noexcept
-  : m_capabilities{caps},
+alloy::render::gl::device::device(
+  const capabilities& caps,
+  program_layout globals
+) : m_capabilities{caps},
     m_samplers{caps.max_anisotropy},
+    m_globals{std::move(globals)},
+    m_global_buffers{},
     m_programs{},
     m_textures{},
     m_materials{},
@@ -558,7 +570,33 @@ alloy::render::gl::device::device(const capabilities& caps) noexcept
     m_instances{},
     m_draws{}
 {
+  const auto resources = m_globals.resources();
+  for (auto i = std::size_t{0u}; i < resources.size(); ++i) {
+    const auto& resource = resources[i];
+    const auto size = std::visit(uniform_buffer_size_visitor{}, resource.kind);
+    if (!size.has_value()) {
+      continue;
+    }
 
+    auto id = ::GLuint{};
+    ::glGenBuffers(1, &id);
+    m_global_buffers.push_back(
+      global_buffer{
+        .resource_index = static_cast<std::uint32_t>(i),
+        .byte_size = *size,
+        .buffer = uniform_buffer{uniform_buffer_point(resource.binding), id},
+      }
+    );
+
+    ::glBindBuffer(GL_UNIFORM_BUFFER, id);
+    ::glBufferData(
+      GL_UNIFORM_BUFFER,
+      static_cast<::GLsizeiptr>(*size),
+      nullptr,
+      GL_DYNAMIC_DRAW
+    );
+  }
+  ::glBindBuffer(GL_UNIFORM_BUFFER, 0u);
 }
 
 //------------------------------------------------------------------------------
@@ -593,60 +631,49 @@ auto alloy::render::gl::device::sort_draws(const render_batch& batch) -> void
   std::sort(m_draws.begin(), m_draws.end(), by_state);
 }
 
-auto alloy::render::gl::device::upload_globals(
+auto alloy::render::gl::device::bind_globals(
   std::span<const shader_parameter> globals
 ) -> core::result<void, render_error>
 {
-  auto previous = program_handle{};
-  for (const auto& draw : m_draws) {
-    if (draw.program == previous) {
-      continue;
-    }
-    previous = draw.program;
+  auto resolved = resolved_parameters::from_parameters(m_globals, globals);
+  if (!resolved) {
+    return core::fail(std::move(resolved).error());
+  }
 
-    const auto* const program = m_programs.find(draw.program);
-    ALLOY_ASSERT(program != nullptr, "model outlived its program");
-
-    auto resolved = resolved_parameters::from_parameters(
-      program->layout,
-      resource_scope::global,
-      globals
+  const auto blocks = resolved->uniform_blocks();
+  for (const auto& global : m_global_buffers) {
+    const auto unsupplied = uniform_block{
+      .resource_index = global.resource_index,
+      .binding = m_globals.resources()[global.resource_index].binding,
+      .byte_size = global.byte_size,
+      .values = {},
+    };
+    const auto supplied = std::find_if(
+      blocks.begin(),
+      blocks.end(),
+      [&](const uniform_block& block) {
+        return block.resource_index == global.resource_index;
+      }
     );
-    if (!resolved) {
-      return core::fail(std::move(resolved).error());
-    }
+    const auto bytes = pack_uniform_block(
+      (supplied != blocks.end()) ? *supplied : unsupplied
+    );
 
-    for (const auto& block : resolved->uniform_blocks()) {
-      const auto buffer = std::find_if(
-        program->global_buffers.begin(),
-        program->global_buffers.end(),
-        [&](const uniform_buffer& buffer) {
-          return buffer.binding() == block.binding.index;
-        }
-      );
-      ALLOY_ASSERT(buffer != program->global_buffers.end());
-
-      const auto bytes = pack_uniform_block(block);
-      ::glBindBuffer(GL_UNIFORM_BUFFER, buffer->id());
-      ::glBufferData(
-        GL_UNIFORM_BUFFER,
-        static_cast<::GLsizeiptr>(bytes.size()),
-        bytes.data(),
-        GL_DYNAMIC_DRAW
-      );
-    }
+    ::glBindBuffer(GL_UNIFORM_BUFFER, global.buffer.id());
+    ::glBufferData(
+      GL_UNIFORM_BUFFER,
+      static_cast<::GLsizeiptr>(bytes.size()),
+      bytes.data(),
+      GL_DYNAMIC_DRAW
+    );
+    ::glBindBufferBase(
+      GL_UNIFORM_BUFFER,
+      global.buffer.binding(),
+      global.buffer.id()
+    );
   }
   ::glBindBuffer(GL_UNIFORM_BUFFER, 0u);
   return {};
-}
-
-auto alloy::render::gl::device::bind_program(const program_entry& program)
-  const noexcept -> void
-{
-  ::glUseProgram(program.program.id());
-  for (const auto& buffer : program.global_buffers) {
-    ::glBindBufferBase(GL_UNIFORM_BUFFER, buffer.binding(), buffer.id());
-  }
 }
 
 auto alloy::render::gl::device::bind_material(const material_entry& material)
@@ -740,38 +767,10 @@ auto alloy::render::gl::device::do_create_program(
     return core::fail(std::move(linked).error());
   }
 
-  auto global_buffers = core::vector<uniform_buffer>{};
-  for (const auto& resource : layout.resources()) {
-    if (resource.scope != resource_scope::global) {
-      continue;
-    }
-    const auto size = std::visit(
-      uniform_buffer_size_visitor{},
-      resource.kind
-    );
-    if (!size.has_value()) {
-      continue;
-    }
-
-    auto id = ::GLuint{};
-    ::glGenBuffers(1, &id);
-    global_buffers.emplace_back(resource.binding.index, id);
-
-    ::glBindBuffer(GL_UNIFORM_BUFFER, id);
-    ::glBufferData(
-      GL_UNIFORM_BUFFER,
-      static_cast<::GLsizeiptr>(*size),
-      nullptr,
-      GL_DYNAMIC_DRAW
-    );
-  }
-  ::glBindBuffer(GL_UNIFORM_BUFFER, 0u);
-
   return m_programs.insert(
     program_entry{
       .program = std::move(linked).value(),
       .layout = std::move(layout),
-      .global_buffers = std::move(global_buffers),
     }
   );
 }
@@ -798,7 +797,6 @@ auto alloy::render::gl::device::do_create_material(const material_spec& spec)
 
   auto resolved = resolved_parameters::from_parameters(
     program->layout,
-    resource_scope::material,
     spec.parameters
   );
   if (!resolved) {
@@ -826,7 +824,7 @@ auto alloy::render::gl::device::do_create_material(const material_spec& spec)
     }
     entry.textures.push_back(
       bound_texture{
-        .unit = slot.binding.index,
+        .unit = texture_unit(slot.binding),
         .texture = slot.texture,
         .sampler = m_samplers.find_or_create(slot.sampler),
       }
@@ -839,7 +837,7 @@ auto alloy::render::gl::device::do_create_material(const material_spec& spec)
 
     auto id = ::GLuint{};
     ::glGenBuffers(1, &id);
-    entry.uniform_buffers.emplace_back(block.binding.index, id);
+    entry.uniform_buffers.emplace_back(uniform_buffer_point(block.binding), id);
 
     ::glBindBuffer(GL_UNIFORM_BUFFER, id);
     ::glBufferData(

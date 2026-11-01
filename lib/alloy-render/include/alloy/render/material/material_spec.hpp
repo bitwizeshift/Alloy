@@ -32,9 +32,9 @@ namespace alloy::render {
   //////////////////////////////////////////////////////////////////////////////
   /// \brief The complete description of a material to be created by a device
   ///
-  /// Parameters may only name resources with the `resource_scope::material`
-  /// scope, and only the uniform buffers and textures they name belong to the
-  /// material. Uniform buffer members without a parameter are zeroed.
+  /// Parameters name the resources that the program declares, and only the
+  /// uniform buffers and textures they name belong to the material. Uniform
+  /// buffer members without a parameter are zeroed.
   ///
   /// The spec only views its parameters, which must outlive the call that
   /// creates the material.

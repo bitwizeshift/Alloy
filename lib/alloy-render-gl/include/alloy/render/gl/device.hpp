@@ -57,8 +57,10 @@ namespace alloy::render::gl {
   /// The context that was current when the device was made must be current
   /// whenever the device, or any resource it created, is used or destroyed.
   ///
-  /// Binding groups are ignored, since OpenGL has a single namespace of
-  /// binding points per kind of resource.
+  /// OpenGL has a single namespace of binding points per kind of resource, so
+  /// the engine's global resources occupy the first binding points of each
+  /// kind, and the bindings of the material group follow them. SPIR-V
+  /// bytecode must be compiled against those binding points.
   //////////////////////////////////////////////////////////////////////////////
   class device final : public render::device
   {
@@ -71,7 +73,7 @@ namespace alloy::render::gl {
     ///
     /// \pre an OpenGL 4.1 context is current, and GLEW has been initialized
     /// \return the device
-    static auto from_current_context() noexcept -> device;
+    static auto from_current_context() -> device;
 
     //--------------------------------------------------------------------------
     // Constructors / Destructor
@@ -137,13 +139,24 @@ namespace alloy::render::gl {
 
     ///////////////////////////////////////////////////////////////////////////
     /// \brief A linked program, along with the layout that parameters are
-    ///        resolved against and the buffers of its global resources
+    ///        resolved against
     ///////////////////////////////////////////////////////////////////////////
     struct program_entry
     {
       gl::program program;
       program_layout layout;
-      core::vector<uniform_buffer> global_buffers;
+    };
+
+    ///////////////////////////////////////////////////////////////////////////
+    /// \brief The buffer of one of the engine's global uniform buffers, along
+    ///        with the index of its resource in the global layout and its
+    ///        size
+    ///////////////////////////////////////////////////////////////////////////
+    struct global_buffer
+    {
+      std::uint32_t resource_index;
+      std::uint32_t byte_size;
+      uniform_buffer buffer;
     };
 
     ///////////////////////////////////////////////////////////////////////////
@@ -283,7 +296,7 @@ namespace alloy::render::gl {
     //--------------------------------------------------------------------------
   private:
 
-    explicit device(const capabilities& caps) noexcept;
+    device(const capabilities& caps, program_layout globals);
 
     //--------------------------------------------------------------------------
     // Private Drawing
@@ -295,15 +308,10 @@ namespace alloy::render::gl {
     ///        adjacent
     auto sort_draws(const render_batch& batch) -> void;
 
-    /// \brief Resolves \p globals against the global resources of every
-    ///        program in the draw list, and uploads them into each program's
-    ///        buffers
-    auto upload_globals(std::span<const shader_parameter> globals)
+    /// \brief Resolves \p globals against the engine's global resources,
+    ///        uploading and binding them for every draw that follows
+    auto bind_globals(std::span<const shader_parameter> globals)
       -> core::result<void, render_error>;
-
-    /// \brief Binds \p program, along with the buffers of its global
-    ///        resources
-    auto bind_program(const program_entry& program) const noexcept -> void;
 
     /// \brief Binds the uniform buffers and textures of \p material
     auto bind_material(const material_entry& material) const noexcept -> void;
@@ -345,6 +353,8 @@ namespace alloy::render::gl {
 
     capabilities m_capabilities;
     sampler_cache m_samplers;
+    program_layout m_globals;
+    core::vector<global_buffer> m_global_buffers;
     handle_pool<program_tag, program_entry> m_programs;
     handle_pool<texture_tag, texture> m_textures;
     handle_pool<material_tag, material_entry> m_materials;

@@ -37,9 +37,8 @@ namespace alloy::render {
     /// The models to draw
     core::not_null<const render_batch*> batch;
 
-    /// The values of the resources with the `resource_scope::global` scope,
-    /// shared by everything in the batch. Every program in the batch is
-    /// given the values of the resources it declares.
+    /// The values of the engine's `global_resources`, shared by everything
+    /// in the batch. Uniform buffer members without a parameter are zeroed.
     std::span<const shader_parameter> globals;
 
     /// The color to clear the surface to before drawing, or null to keep

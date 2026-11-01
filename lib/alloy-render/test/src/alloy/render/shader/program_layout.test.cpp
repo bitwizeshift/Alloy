@@ -12,6 +12,7 @@
 
 #include <alloy/core/memory/data_quantity.hpp>
 #include <alloy/core/string/string_view.hpp>
+#include <alloy/core/utilities/optional.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -50,7 +51,7 @@ auto make_uniform_buffer(
     .name = name,
     .stages = shader_stages{shader_stage::vertex},
     .kind = uniform_buffer_resource{size, members},
-    .binding = {},
+    .binding = shader_binding{material_group, 0u, core::null},
   };
 }
 
@@ -60,7 +61,7 @@ auto make_texture(core::string_view name) -> program_resource
     .name = name,
     .stages = shader_stages{shader_stage::fragment},
     .kind = sampled_texture_resource{texture_dimension::d2},
-    .binding = {},
+    .binding = shader_binding{material_group, 0u, core::null},
   };
 }
 
@@ -144,10 +145,10 @@ TEST_CASE("program_layout::from_spec(const program_spec&)", "[factory][static]")
     // Assert
     REQUIRE(sut.error().code() == render_errc::duplicate_input);
   }
-  SECTION("Texture supplied by render calls") {
+  SECTION("Resource outside the material group") {
     // Arrange
     auto texture = make_texture("shadow");
-    texture.scope = resource_scope::global;
+    texture.binding.group = global_group;
     const auto resources = std::array{texture};
     const auto spec = make_program(vertex_and_fragment, resources);
 
@@ -155,23 +156,7 @@ TEST_CASE("program_layout::from_spec(const program_spec&)", "[factory][static]")
     const auto sut = program_layout::from_spec(spec);
 
     // Assert
-    REQUIRE(sut.error().code() == render_errc::invalid_resource_scope);
-  }
-  SECTION("Uniform buffer supplied by render calls retains its scope") {
-    // Arrange
-    const auto members = std::array{
-      uniform_member{"view", shader_data_type::float4x4, 0u},
-    };
-    auto buffer = make_uniform_buffer("camera", 64u, members);
-    buffer.scope = resource_scope::global;
-    const auto resources = std::array{buffer};
-    const auto spec = make_program(vertex_and_fragment, resources);
-
-    // Act
-    const auto sut = program_layout::from_spec(spec);
-
-    // Assert
-    REQUIRE(sut->resources()[0].scope == resource_scope::global);
+    REQUIRE(sut.error().code() == render_errc::invalid_binding_group);
   }
   SECTION("Valid program retains every resource") {
     // Arrange
@@ -189,6 +174,34 @@ TEST_CASE("program_layout::from_spec(const program_spec&)", "[factory][static]")
 
     // Assert
     REQUIRE(sut->resources().size() == 2u);
+  }
+}
+
+TEST_CASE("program_layout::from_resources(std::span<const program_resource>)", "[factory][static]") {
+  SECTION("Duplicate resources") {
+    // Arrange
+    const auto resources = std::array{
+      make_texture("shadow"),
+      make_texture("shadow"),
+    };
+
+    // Act
+    const auto sut = program_layout::from_resources(resources);
+
+    // Assert
+    REQUIRE(sut.error().code() == render_errc::duplicate_resource);
+  }
+  SECTION("Resources outside the material group") {
+    // Arrange
+    auto texture = make_texture("shadow");
+    texture.binding.group = global_group;
+    const auto resources = std::array{texture};
+
+    // Act
+    const auto sut = program_layout::from_resources(resources);
+
+    // Assert
+    REQUIRE(sut->resources().size() == 1u);
   }
 }
 

@@ -98,12 +98,12 @@ struct bound_parameters
   core::vector<texture_slot> textures;
 };
 
-/// \brief Accumulates the parameters bound to the resources of one scope
+/// \brief Accumulates the parameters bound to the resources of a layout
 class parameter_builder
 {
 public:
 
-  parameter_builder(const program_layout* layout, resource_scope scope) noexcept;
+  explicit parameter_builder(const program_layout* layout) noexcept;
 
   auto bind_uniform(
     core::string_view name,
@@ -119,19 +119,13 @@ public:
 private:
 
   const program_layout* m_layout;
-  resource_scope m_scope;
   bound_parameters m_parameters;
 
-  auto in_scope(std::uint32_t resource_index) const noexcept -> bool;
   auto block_for(std::uint32_t resource_index) -> uniform_block&;
 };
 
-parameter_builder::parameter_builder(
-  const program_layout* layout,
-  resource_scope scope
-) noexcept
+parameter_builder::parameter_builder(const program_layout* layout) noexcept
   : m_layout{layout},
-    m_scope{scope},
     m_parameters{}
 {
 
@@ -143,13 +137,9 @@ auto parameter_builder::bind_uniform(
   uniform_data data
 ) -> core::result<void, render_error>
 {
-  const auto* member = m_layout->find_member(name);
-  if (member != nullptr && !in_scope(member->resource_index)) {
-    member = nullptr;
-  }
+  const auto* const member = m_layout->find_member(name);
   if (member == nullptr) {
-    const auto resource = m_layout->find_resource(name);
-    const auto code = (resource.has_value() && in_scope(*resource))
+    const auto code = m_layout->find_resource(name).has_value()
       ? render_errc::parameter_type_mismatch
       : render_errc::parameter_not_found;
     return core::fail(
@@ -191,13 +181,9 @@ auto parameter_builder::bind_texture(
   const texture_binding& binding
 ) -> core::result<void, render_error>
 {
-  auto index = m_layout->find_resource(name);
-  if (index.has_value() && !in_scope(*index)) {
-    index = core::null;
-  }
+  const auto index = m_layout->find_resource(name);
   if (!index.has_value()) {
-    const auto* const member = m_layout->find_member(name);
-    const auto code = (member != nullptr && in_scope(member->resource_index))
+    const auto code = (m_layout->find_member(name) != nullptr)
       ? render_errc::parameter_type_mismatch
       : render_errc::parameter_not_found;
     return core::fail(
@@ -258,12 +244,6 @@ auto parameter_builder::finish() && -> bound_parameters
   std::sort(m_parameters.textures.begin(), m_parameters.textures.end(), by_resource);
 
   return std::move(m_parameters);
-}
-
-auto parameter_builder::in_scope(std::uint32_t resource_index)
-  const noexcept -> bool
-{
-  return m_layout->resources()[resource_index].scope == m_scope;
 }
 
 auto parameter_builder::block_for(std::uint32_t resource_index)
@@ -398,11 +378,10 @@ auto parameter_visitor::operator()(const texture_binding& value)
 
 auto alloy::render::resolved_parameters::from_parameters(
   const program_layout& layout,
-  resource_scope scope,
   std::span<const shader_parameter> parameters
 ) -> core::result<resolved_parameters, render_error>
 {
-  auto builder = parameter_builder{&layout, scope};
+  auto builder = parameter_builder{&layout};
 
   for (const auto& parameter : parameters) {
     auto result = std::visit(

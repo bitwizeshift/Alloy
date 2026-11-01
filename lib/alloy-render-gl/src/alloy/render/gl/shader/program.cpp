@@ -4,19 +4,24 @@
 
 #include "alloy/render/gl/shader/program.hpp"
 
+#include "binding_point.hpp"
 #include "alloy/render/gl/shader/shader.hpp"
 
 #include "alloy/core/string/string.hpp"
+#include "alloy/core/string/string_view.hpp"
+#include "alloy/core/utilities/optional.hpp"
 #include "alloy/core/utilities/result.hpp"
 #include "alloy/core/utilities/scope_guard.hpp"
 
 #include "alloy/render/error.hpp"
+#include "alloy/render/shader/global_resources.hpp"
 #include "alloy/render/shader/program_layout.hpp"
 #include "alloy/render/shader/program_spec.hpp"
 
 #include <GL/glew.h>
 
 #include <algorithm> // std::all_of
+#include <array>     // std::array
 #include <cstddef>   // std::size_t
 #include <span>      // std::span
 #include <utility>   // std::exchange, std::move
@@ -53,7 +58,11 @@ struct binding_visitor
       resource->name.c_str()
     );
     if (index != GL_INVALID_INDEX) {
-      ::glUniformBlockBinding(program_id, index, resource->binding.index);
+      ::glUniformBlockBinding(
+        program_id,
+        index,
+        uniform_buffer_point(resource->binding)
+      );
     }
   }
 
@@ -67,9 +76,133 @@ struct binding_visitor
       ::glProgramUniform1i(
         program_id,
         location,
-        static_cast<::GLint>(resource->binding.index)
+        static_cast<::GLint>(texture_unit(resource->binding))
       );
     }
+  }
+};
+
+auto mismatched_global(core::string_view name) -> render_error
+{
+  auto details = core::string{"uniform buffer '"};
+  details.append(name);
+  details.append("' does not match the engine's global of the same name");
+  return render_error::make(
+    render_errc::invalid_uniform_layout,
+    std::move(details)
+  );
+}
+
+/// \brief Finds the active uniform that a member of the uniform block
+///        \p block is linked as, whose name is qualified when the block
+///        has an instance name
+auto find_block_member(
+  ::GLuint program_id,
+  ::GLuint block,
+  core::string_view block_name,
+  core::string_view member_name
+) -> core::optional<::GLuint>
+{
+  auto qualified = core::string{block_name};
+  qualified.push_back('.');
+  qualified.append(member_name);
+  const auto bare = core::string{member_name};
+
+  for (const auto* const name : std::array{qualified.c_str(), bare.c_str()}) {
+    auto index = ::GLuint{GL_INVALID_INDEX};
+    ::glGetUniformIndices(program_id, 1, &name, &index);
+    if (index == GL_INVALID_INDEX) {
+      continue;
+    }
+    auto owner = ::GLint{};
+    ::glGetActiveUniformsiv(
+      program_id,
+      1,
+      &index,
+      GL_UNIFORM_BLOCK_INDEX,
+      &owner
+    );
+    if (owner == static_cast<::GLint>(block)) {
+      return index;
+    }
+  }
+  return core::null;
+}
+
+/// \brief Assigns the binding of one of the engine's global resources to a
+///        linked GLSL program that declares it, checking that its
+///        declaration matches the engine's
+///
+/// Globals that the program does not declare, or that the linker optimized
+/// away, are skipped.
+struct global_binding_visitor
+{
+  ::GLuint program_id;
+  const program_resource* resource;
+
+  auto operator()(const uniform_buffer_resource& buffer)
+    const -> core::result<void, render_error>
+  {
+    const auto name = core::string{resource->name};
+    const auto block = ::glGetUniformBlockIndex(program_id, name.c_str());
+    if (block == GL_INVALID_INDEX) {
+      return {};
+    }
+
+    auto size = ::GLint{};
+    ::glGetActiveUniformBlockiv(
+      program_id,
+      block,
+      GL_UNIFORM_BLOCK_DATA_SIZE,
+      &size
+    );
+    if (size != static_cast<::GLint>(buffer.byte_size)) {
+      return core::fail(mismatched_global(resource->name));
+    }
+    for (const auto& member : buffer.members) {
+      const auto index = find_block_member(
+        program_id,
+        block,
+        resource->name,
+        member.name
+      );
+      if (!index.has_value()) {
+        continue;
+      }
+      auto offset = ::GLint{};
+      ::glGetActiveUniformsiv(
+        program_id,
+        1,
+        &*index,
+        GL_UNIFORM_OFFSET,
+        &offset
+      );
+      if (offset != static_cast<::GLint>(member.offset)) {
+        return core::fail(mismatched_global(resource->name));
+      }
+    }
+
+    ::glUniformBlockBinding(
+      program_id,
+      block,
+      uniform_buffer_point(resource->binding)
+    );
+    return {};
+  }
+
+  auto operator()(const sampled_texture_resource&)
+    const -> core::result<void, render_error>
+  {
+    const auto name = core::string{resource->name};
+    const auto location = ::glGetUniformLocation(program_id, name.c_str());
+    if (location != -1) {
+      ::glProgramUniform1i(
+        program_id,
+        location,
+        static_cast<::GLint>(texture_unit(resource->binding))
+      );
+    }
+    return {};
   }
 };
 
@@ -134,6 +267,15 @@ auto alloy::render::gl::program::link(
   if (all_glsl) {
     for (const auto& resource : layout.resources()) {
       std::visit(binding_visitor{program_id, &resource}, resource.kind);
+    }
+    for (const auto& resource : global_resources) {
+      auto bound = std::visit(
+        global_binding_visitor{program_id, &resource},
+        resource.kind
+      );
+      if (!bound) {
+        return core::fail(std::move(bound).error());
+      }
     }
   }
 

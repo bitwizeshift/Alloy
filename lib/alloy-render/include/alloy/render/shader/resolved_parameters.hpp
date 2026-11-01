@@ -114,8 +114,7 @@ namespace alloy::render {
   };
 
   //////////////////////////////////////////////////////////////////////////////
-  /// \brief Shader parameters, resolved against the resources of a program
-  ///            that have a single scope
+  /// \brief Shader parameters, resolved against the resources of a layout
   ///
   /// Every name has been resolved and every value checked against the type
   /// it is bound to, so that no lookups remain when drawing.
@@ -127,20 +126,16 @@ namespace alloy::render {
     //--------------------------------------------------------------------------
   public:
 
-    /// \brief Resolves \p parameters against the resources of a program
-    ///        described by \p layout that have the scope \p scope
+    /// \brief Resolves \p parameters against the resources of \p layout
     ///
-    /// A parameter that names a resource of any other scope is not found.
     /// The existence of each texture is not checked, since only the device
     /// that created it can do so.
     ///
-    /// \param layout the layout of the program
-    /// \param scope the scope of the resources to resolve against
+    /// \param layout the layout of the resources
     /// \param parameters the parameters to resolve
     /// \return the resolved parameters on success
     static auto from_parameters(
       const program_layout& layout,
-      resource_scope scope,
       std::span<const shader_parameter> parameters
     ) -> core::result<resolved_parameters, render_error>;
 

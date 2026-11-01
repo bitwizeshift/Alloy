@@ -69,9 +69,6 @@ namespace alloy::render {
 
     /// Where the program expects the resource to be bound
     shader_binding binding;
-
-    /// Whatever supplies the value of the resource
-    resource_scope scope;
   };
 
   //////////////////////////////////////////////////////////////////////////////
@@ -130,9 +127,6 @@ namespace alloy::render {
   ///        device so that shader parameters and instances can be resolved
   ///        against the program
   ///
-  /// Only uniform buffers may be supplied by render calls; every texture
-  /// belongs to a material.
-  ///
   /// Members of uniform buffers are found by their qualified name, as in
   /// `"block.member"`, or by their name alone when no other uniform buffer
   /// in the program has a member of the same name.
@@ -148,8 +142,18 @@ namespace alloy::render {
     ///        validating it in the process
     ///
     /// \param spec the program spec
-    /// \return the layout on success
+    /// \return the layout on success, or
+    ///         `render_errc::invalid_binding_group` if a resource is not
+    ///         bound in `material_group`
     static auto from_spec(const program_spec& spec)
+      -> core::result<program_layout, render_error>;
+
+    /// \brief Makes the layout of \p resources alone, without inputs, such as
+    ///        the engine's `global_resources`
+    ///
+    /// \param resources the resources
+    /// \return the layout on success
+    static auto from_resources(std::span<const program_resource> resources)
       -> core::result<program_layout, render_error>;
 
     //--------------------------------------------------------------------------

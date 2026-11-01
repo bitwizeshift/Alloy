@@ -61,8 +61,8 @@ namespace alloy::example {
 layout(std140) uniform view
 {
   mat4 view_projection;
-  vec3 camera_position;
-};
+  vec3 position;
+} u_view;
 
 in vec3 position;
 in vec2 uv;
@@ -81,7 +81,7 @@ void main()
   // Valid for rotations and uniform scales, which is all the example uses
   v_normal = mat3(model) * normal;
   v_uv = uv;
-  gl_Position = view_projection * world;
+  gl_Position = u_view.view_projection * world;
 }
 )glsl"};
 
@@ -95,17 +95,17 @@ void main()
 layout(std140) uniform view
 {
   mat4 view_projection;
-  vec3 camera_position;
-};
+  vec3 position;
+} u_view;
 
-layout(std140) uniform environment
+layout(std140) uniform point_light
 {
-  vec3 light_position;
+  vec3 position;
   float ambient_intensity;
-  vec4 light_color;
+  vec4 color;
   vec3 attenuation;
   float diffuse_intensity;
-};
+} u_light;
 
 in vec3 v_world_position;
 in vec3 v_normal;
@@ -116,23 +116,23 @@ out vec4 frag_color;
 vec3 shade(vec3 base, float shininess)
 {
   vec3 n = normalize(v_normal);
-  vec3 to_light = light_position - v_world_position;
+  vec3 to_light = u_light.position - v_world_position;
   float distance = length(to_light);
   vec3 l = to_light / distance;
-  vec3 v = normalize(camera_position - v_world_position);
+  vec3 v = normalize(u_view.position - v_world_position);
   vec3 h = normalize(l + v);
 
   float diffuse = max(dot(n, l), 0.0);
   float specular = diffuse > 0.0 ? pow(max(dot(n, h), 0.0), shininess) : 0.0;
   float falloff = 1.0 / (
-    attenuation.x
-    + attenuation.y * distance
-    + attenuation.z * distance * distance
+    u_light.attenuation.x
+    + u_light.attenuation.y * distance
+    + u_light.attenuation.z * distance * distance
   );
 
-  vec3 lit = light_color.rgb * diffuse_intensity * falloff
+  vec3 lit = u_light.color.rgb * u_light.diffuse_intensity * falloff
     * (diffuse * base + vec3(specular));
-  return ambient_intensity * base + lit;
+  return u_light.ambient_intensity * base + lit;
 }
 )glsl";
 

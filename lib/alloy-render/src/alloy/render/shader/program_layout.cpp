@@ -56,7 +56,6 @@ struct resource_kind_visitor
 {
   std::uint32_t resource_index;
   core::string_view resource_name;
-  resource_scope scope;
   core::vector<pending_member>* members;
 
   auto operator()(const uniform_buffer_resource& resource)
@@ -104,15 +103,6 @@ auto resource_kind_visitor::operator()(
   const sampled_texture_resource& resource
 ) const -> core::result<resource_layout_kind, render_error>
 {
-  if (scope != resource_scope::material) {
-    return core::fail(
-      fail_with(
-        render_errc::invalid_resource_scope,
-        resource_name,
-        "is a texture, which only a material can supply"
-      )
-    );
-  }
   return resource_layout_kind{resource};
 }
 
@@ -220,14 +210,39 @@ auto alloy::render::program_layout::from_spec(const program_spec& spec)
   if (!inputs) {
     return core::fail(std::move(inputs).error());
   }
+  for (const auto& resource : spec.resources) {
+    if (resource.binding.group != material_group) {
+      return core::fail(
+        fail_with(
+          render_errc::invalid_binding_group,
+          resource.name,
+          "is not bound in the material group"
+        )
+      );
+    }
+  }
 
-  auto resources = core::vector<resource_layout>{};
+  auto layout = from_resources(spec.resources);
+  if (!layout) {
+    return core::fail(std::move(layout).error());
+  }
+  layout->m_vertex_inputs = std::move(inputs->vertex_inputs);
+  layout->m_instance_inputs = std::move(inputs->instance_inputs);
+  layout->m_instance_stride = inputs->instance_stride;
+  return layout;
+}
+
+auto alloy::render::program_layout::from_resources(
+  std::span<const program_resource> resources
+) -> core::result<program_layout, render_error>
+{
+  auto retained = core::vector<resource_layout>{};
   auto resource_indices = string_map<std::uint32_t>{};
   auto pending = core::vector<pending_member>{};
-  resources.reserve(spec.resources.size());
+  retained.reserve(resources.size());
 
-  for (const auto& resource : spec.resources) {
-    const auto index = static_cast<std::uint32_t>(resources.size());
+  for (const auto& resource : resources) {
+    const auto index = static_cast<std::uint32_t>(retained.size());
 
     const auto [_, inserted] = resource_indices.emplace(
       core::string{resource.name},
@@ -244,20 +259,19 @@ auto alloy::render::program_layout::from_spec(const program_spec& spec)
     }
 
     auto kind = std::visit(
-      resource_kind_visitor{index, resource.name, resource.scope, &pending},
+      resource_kind_visitor{index, resource.name, &pending},
       resource.kind
     );
     if (!kind) {
       return core::fail(std::move(kind).error());
     }
 
-    resources.push_back(
+    retained.push_back(
       resource_layout{
         .name = core::string{resource.name},
         .stages = resource.stages,
         .kind = std::move(kind).value(),
         .binding = resource.binding,
-        .scope = resource.scope,
       }
     );
   }
@@ -280,10 +294,10 @@ auto alloy::render::program_layout::from_spec(const program_spec& spec)
   }
 
   return program_layout{
-    std::move(inputs->vertex_inputs),
-    std::move(inputs->instance_inputs),
-    inputs->instance_stride,
-    std::move(resources),
+    {},
+    {},
+    core::bytes{0u},
+    std::move(retained),
     std::move(resource_indices),
     std::move(members)
   };

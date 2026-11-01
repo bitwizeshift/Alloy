@@ -32,6 +32,7 @@ set(header_files
   include/alloy/render/pass/render_pass.hpp
   include/alloy/render/resource/handle_pool.hpp
   include/alloy/render/resource/resource_handle.hpp
+  include/alloy/render/shader/global_resources.hpp
   include/alloy/render/shader/program_layout.hpp
   include/alloy/render/shader/program_spec.hpp
   include/alloy/render/shader/resolved_parameters.hpp

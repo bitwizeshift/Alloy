@@ -159,9 +159,8 @@ namespace alloy::render {
     /// \param surface the surface to draw into
     /// \param pass the pass to draw
     /// \return nothing on success, or an error if a global parameter of the
-    ///         pass names nothing that a program in the batch declares, or
-    ///         does not match the type it is bound to. Nothing is drawn on
-    ///         failure, although the surface may have been cleared.
+    ///         pass names nothing in `global_resources`, or does not match
+    ///         the type it is bound to.
     virtual auto render(surface_handle surface, const render_pass& pass)
       -> core::result<void, render_error> = 0;
 

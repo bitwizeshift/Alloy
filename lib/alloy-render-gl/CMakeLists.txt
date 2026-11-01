@@ -30,6 +30,8 @@ set(header_files
 )
 
 set(source_files
+  src/alloy/render/gl/shader/binding_point.hpp
+  src/alloy/render/gl/shader/binding_point.cpp
   src/alloy/render/gl/shader/shader.cpp
   src/alloy/render/gl/shader/shader_compiler.hpp
   src/alloy/render/gl/shader/shader_compiler.cpp

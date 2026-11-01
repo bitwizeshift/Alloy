@@ -12,7 +12,6 @@
 #include <alloy/render/shader/shader_stage.hpp>
 #include <alloy/render/texture/texture_dimension.hpp>
 
-#include <alloy/core/math/matrix/matrix4.hpp>
 #include <alloy/core/model/color.hpp>
 #include <alloy/core/utilities/optional.hpp>
 
@@ -34,29 +33,18 @@ constexpr auto material_members = std::array{
   uniform_member{"normal_matrix", shader_data_type::float3x3, 32u},
 };
 
-constexpr auto camera_members = std::array{
-  uniform_member{"view", shader_data_type::float4x4, 0u},
-};
-
 constexpr auto resources = std::array{
-  program_resource{
-    "camera",
-    shader_stages{shader_stage::vertex},
-    uniform_buffer_resource{64u, camera_members},
-    shader_binding{0u, 0u, core::null},
-    resource_scope::global,
-  },
   program_resource{
     "material",
     shader_stages{shader_stage::fragment},
     uniform_buffer_resource{80u, material_members},
-    shader_binding{0u, 1u, core::null},
+    shader_binding{material_group, 1u, core::null},
   },
   program_resource{
     "albedo",
     shader_stages{shader_stage::fragment},
     sampled_texture_resource{texture_dimension::d2},
-    shader_binding{0u, 0u, core::null},
+    shader_binding{material_group, 0u, core::null},
   },
 };
 
@@ -82,7 +70,6 @@ TEST_CASE("resolved_parameters::from_parameters(...)", "[factory][static]") {
     // Act
     const auto result = resolved_parameters::from_parameters(
       layout,
-      resource_scope::material,
       parameters
     );
 
@@ -98,7 +85,6 @@ TEST_CASE("resolved_parameters::from_parameters(...)", "[factory][static]") {
     // Act
     const auto result = resolved_parameters::from_parameters(
       layout,
-      resource_scope::material,
       parameters
     );
 
@@ -114,7 +100,6 @@ TEST_CASE("resolved_parameters::from_parameters(...)", "[factory][static]") {
     // Act
     const auto result = resolved_parameters::from_parameters(
       layout,
-      resource_scope::material,
       parameters
     );
 
@@ -130,7 +115,6 @@ TEST_CASE("resolved_parameters::from_parameters(...)", "[factory][static]") {
     // Act
     const auto result = resolved_parameters::from_parameters(
       layout,
-      resource_scope::material,
       parameters
     );
 
@@ -146,7 +130,6 @@ TEST_CASE("resolved_parameters::from_parameters(...)", "[factory][static]") {
     // Act
     const auto result = resolved_parameters::from_parameters(
       layout,
-      resource_scope::material,
       parameters
     );
 
@@ -162,7 +145,6 @@ TEST_CASE("resolved_parameters::from_parameters(...)", "[factory][static]") {
     // Act
     const auto result = resolved_parameters::from_parameters(
       layout,
-      resource_scope::material,
       parameters
     );
 
@@ -178,7 +160,6 @@ TEST_CASE("resolved_parameters::from_parameters(...)", "[factory][static]") {
     // Act
     const auto result = resolved_parameters::from_parameters(
       layout,
-      resource_scope::material,
       parameters
     );
 
@@ -194,7 +175,6 @@ TEST_CASE("resolved_parameters::from_parameters(...)", "[factory][static]") {
     // Act
     const auto result = resolved_parameters::from_parameters(
       layout,
-      resource_scope::material,
       parameters
     );
 
@@ -210,7 +190,6 @@ TEST_CASE("resolved_parameters::from_parameters(...)", "[factory][static]") {
     // Act
     const auto result = resolved_parameters::from_parameters(
       layout,
-      resource_scope::material,
       parameters
     );
 
@@ -226,7 +205,6 @@ TEST_CASE("resolved_parameters::from_parameters(...)", "[factory][static]") {
     // Act
     const auto result = resolved_parameters::from_parameters(
       layout,
-      resource_scope::material,
       parameters
     );
 
@@ -242,7 +220,6 @@ TEST_CASE("resolved_parameters::from_parameters(...)", "[factory][static]") {
     // Act
     const auto result = resolved_parameters::from_parameters(
       layout,
-      resource_scope::material,
       parameters
     );
 
@@ -258,7 +235,6 @@ TEST_CASE("resolved_parameters::from_parameters(...)", "[factory][static]") {
     // Act
     const auto result = resolved_parameters::from_parameters(
       layout,
-      resource_scope::material,
       parameters
     );
 
@@ -275,7 +251,6 @@ TEST_CASE("resolved_parameters::from_parameters(...)", "[factory][static]") {
     // Act
     const auto result = resolved_parameters::from_parameters(
       layout,
-      resource_scope::material,
       parameters
     );
 
@@ -292,44 +267,11 @@ TEST_CASE("resolved_parameters::from_parameters(...)", "[factory][static]") {
     // Act
     const auto result = resolved_parameters::from_parameters(
       layout,
-      resource_scope::material,
       parameters
     );
 
     // Assert
     REQUIRE(result.error().code() == render_errc::duplicate_parameter);
-  }
-  SECTION("Member of a resource with another scope") {
-    // Arrange
-    const auto parameters = std::array{
-      shader_parameter{"view", core::matrix4{}},
-    };
-
-    // Act
-    const auto result = resolved_parameters::from_parameters(
-      layout,
-      resource_scope::material,
-      parameters
-    );
-
-    // Assert
-    REQUIRE(result.error().code() == render_errc::parameter_not_found);
-  }
-  SECTION("Binds a member of a resource with the given scope") {
-    // Arrange
-    const auto parameters = std::array{
-      shader_parameter{"view", core::matrix4{}},
-    };
-
-    // Act
-    const auto result = resolved_parameters::from_parameters(
-      layout,
-      resource_scope::global,
-      parameters
-    );
-
-    // Assert
-    REQUIRE(result->uniform_blocks()[0].binding.index == 0u);
   }
 }
 

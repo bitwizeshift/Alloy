@@ -42,14 +42,19 @@ namespace alloy::render::gl {
     ///
     /// Shaders compiled from GLSL have their vertex and instance input
     /// locations and resource bindings assigned by name, since OpenGL 4.1
-    /// cannot declare bindings in GLSL. Shaders loaded from SPIR-V carry
-    /// their locations and bindings in the binary, which may have its names
+    /// cannot declare bindings in GLSL. This includes whichever of the
+    /// engine's `global_resources` they declare, which must be declared as
+    /// the engine defines them. Shaders loaded from SPIR-V carry their
+    /// locations and bindings in the binary, which may have its names
     /// stripped.
     ///
     /// \param shaders the shaders to link, which must share a format
     /// \param layout the inputs and resources that the program reads
-    /// \return the program on success, or `render_errc::program_link_failed`
-    ///         with the link log on failure
+    /// \return the program on success, or
+    ///         * `render_errc::program_link_failed` with the link log if the
+    ///           shaders fail to link, or
+    ///         * `render_errc::invalid_uniform_layout` if a GLSL shader
+    ///           declares a global uniform buffer unlike the engine does
     static auto link(
       std::span<const shader> shaders,
       const program_layout& layout
