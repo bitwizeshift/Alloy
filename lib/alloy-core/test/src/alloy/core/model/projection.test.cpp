@@ -4,13 +4,17 @@
 
 #include <alloy/core/model/projection.hpp>
 
+#include <alloy/core/geometry/point/point3.hpp>
 #include <alloy/core/math/angle/degree.hpp>
 #include <alloy/core/math/angle/radian.hpp>
 #include <alloy/core/math/matrix/matrix4.hpp>
 #include <alloy/core/math/matrix/matrix4_constants.hpp>
 #include <alloy/core/math/vector/vector4.hpp>
+#include <alloy/core/model/camera.hpp>
 
 #include <catch2/catch_test_macros.hpp>
+
+#include <array>
 
 namespace alloy::core::test {
 namespace {
@@ -91,6 +95,115 @@ TEST_CASE("view_volume::make_symmetric( float, float, float )", "[factory]")
   SECTION("Far is the distance")
   {
     REQUIRE( sut.depth().far == 4.0f );
+  }
+}
+
+TEST_CASE("view_volume::enclosing( const matrix4&, std::span<const point3> )",
+          "[factory]")
+{
+  SECTION("View is the identity")
+  {
+    // Arrange
+    const auto points = std::array{
+      point3{-2, -1, -1},
+      point3{0, 0, -5},
+      point3{6, 3, -10},
+    };
+
+    // Act
+    const auto sut = view_volume::enclosing(
+      matrix4_constants::identity,
+      points
+    );
+
+    // Assert
+    SECTION("Left is the least x")
+    {
+      REQUIRE( sut.horizontal().left == -2.0f );
+    }
+    SECTION("Right is the greatest x")
+    {
+      REQUIRE( sut.horizontal().right == 6.0f );
+    }
+    SECTION("Bottom is the least y")
+    {
+      REQUIRE( sut.vertical().bottom == -1.0f );
+    }
+    SECTION("Top is the greatest y")
+    {
+      REQUIRE( sut.vertical().top == 3.0f );
+    }
+    SECTION("Near is the nearest distance in front of the viewer")
+    {
+      REQUIRE( sut.depth().near == 1.0f );
+    }
+    SECTION("Far is the furthest distance in front of the viewer")
+    {
+      REQUIRE( sut.depth().far == 10.0f );
+    }
+  }
+  SECTION("View moves the viewer back")
+  {
+    // Arrange
+    auto viewer = camera{};
+    viewer.translate_world(0, 0, 5);
+    const auto points = std::array{
+      point3{-1, -1, 0},
+      point3{1, 1, -5},
+    };
+
+    // Act
+    const auto sut = view_volume::enclosing(viewer.to_matrix4(), points);
+
+    // Assert
+    SECTION("Near is measured from the viewer")
+    {
+      REQUIRE( sut.depth().near == 5.0f );
+    }
+    SECTION("Far is measured from the viewer")
+    {
+      REQUIRE( sut.depth().far == 10.0f );
+    }
+  }
+}
+
+//------------------------------------------------------------------------------
+// view_volume : Adjustment
+//------------------------------------------------------------------------------
+
+TEST_CASE("view_volume::snapped( std::uint32_t, std::uint32_t )",
+          "[adjustment]")
+{
+  // Arrange
+  const auto volume = view_volume::make(-3.25f, 4.75f, -1.25f, 6.75f, 1, 10);
+
+  // Act
+  const auto sut = volume.snapped(8u, 8u);
+
+  // Assert
+  SECTION("Left moves down onto the texel grid")
+  {
+    REQUIRE( sut.horizontal().left == -4.0f );
+  }
+  SECTION("Right keeps the width")
+  {
+    REQUIRE( sut.horizontal().right == 4.0f );
+  }
+  SECTION("Bottom moves down onto the texel grid")
+  {
+    REQUIRE( sut.vertical().bottom == -2.0f );
+  }
+  SECTION("Top keeps the height")
+  {
+    REQUIRE( sut.vertical().top == 6.0f );
+  }
+  SECTION("Near is unchanged")
+  {
+    REQUIRE( sut.depth().near == 1.0f );
+  }
+  SECTION("Far is unchanged")
+  {
+    REQUIRE( sut.depth().far == 10.0f );
   }
 }
 

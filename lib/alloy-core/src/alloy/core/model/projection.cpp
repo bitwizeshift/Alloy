@@ -5,14 +5,86 @@
 #include "alloy/core/model/projection.hpp"
 
 #include "alloy/core/assert.hpp"
+#include "alloy/core/geometry/point/point3.hpp"
 #include "alloy/core/math/angle/degree.hpp"
 #include "alloy/core/math/angle/radian.hpp"
 #include "alloy/core/math/matrix/matrix4.hpp"
 #include "alloy/core/math/matrix/matrix4_constants.hpp"
 #include "alloy/core/math/trigonometry.hpp"
+#include "alloy/core/math/vector/vector4.hpp"
 #include "alloy/core/utilities/not_null.hpp"
 
+#include <algorithm> // std::min, std::max
+#include <cmath>     // std::floor
+#include <cstdint>   // std::uint32_t
+#include <span>      // std::span
 #include <variant>
+
+//==============================================================================
+// class : view_volume
+//==============================================================================
+
+//------------------------------------------------------------------------------
+// Public Static Factories
+//------------------------------------------------------------------------------
+
+auto alloy::core::view_volume::enclosing(
+  const matrix4& view,
+  std::span<const point3> points
+) noexcept -> view_volume
+{
+  ALLOY_ALWAYS_ASSERT(!points.empty());
+
+  const auto to_view = [&view](const point3& p) -> vector4 {
+    return view * vector4{p.x(), p.y(), p.z(), 1.0f};
+  };
+
+  const auto first = to_view(points.front());
+  auto h = horizontal_bounds{first.x(), first.x()};
+  auto v = vertical_bounds{first.y(), first.y()};
+  // The viewer looks down the negative z-axis, so depth is the negated z
+  auto d = depth_bounds{-first.z(), -first.z()};
+
+  for (const auto& point : points.subspan(1u)) {
+    const auto p = to_view(point);
+    h = horizontal_bounds{std::min(h.left, p.x()), std::max(h.right, p.x())};
+    v = vertical_bounds{std::min(v.bottom, p.y()), std::max(v.top, p.y())};
+    d = depth_bounds{std::min(d.near, -p.z()), std::max(d.far, -p.z())};
+  }
+  return make(h, v, d);
+}
+
+//------------------------------------------------------------------------------
+// Adjustment
+//------------------------------------------------------------------------------
+
+auto alloy::core::view_volume::snapped(
+  std::uint32_t columns,
+  std::uint32_t rows
+) const noexcept -> view_volume
+{
+  ALLOY_ASSERT(columns > 0u);
+  ALLOY_ASSERT(rows > 0u);
+
+  const auto width = m_horizontal.right - m_horizontal.left;
+  const auto height = m_vertical.top - m_vertical.bottom;
+  const auto texel_width = width / static_cast<float>(columns);
+  const auto texel_height = height / static_cast<float>(rows);
+
+  const auto left = std::floor(m_horizontal.left / texel_width) * texel_width;
+  const auto bottom = std::floor(m_vertical.bottom / texel_height)
+    * texel_height;
+
+  return make_unchecked(
+    horizontal_bounds{left, left + width},
+    vertical_bounds{bottom, bottom + height},
+    m_depth
+  );
+}
+
+//==============================================================================
+// class : projection
+//==============================================================================
 
 //------------------------------------------------------------------------------
 // Static Factories: Identity

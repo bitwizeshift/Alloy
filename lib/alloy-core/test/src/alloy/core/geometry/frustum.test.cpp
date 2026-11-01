@@ -79,6 +79,45 @@ TEST_CASE("frustum::from_matrix(const matrix4&)", "[factory][static]") {
   }
 }
 
+TEST_CASE("frustum::corners()", "[element access]") {
+  SECTION("Frustum is the clip-space cube") {
+    // Arrange
+    const auto sut = frustum::from_matrix(matrix4_constants::identity);
+
+    // Act
+    const auto result = sut.corners();
+
+    // Assert
+    SECTION("First corner is left, bottom, and near") {
+      REQUIRE(almost_equal(result[0], point3{-1, -1, -1}, default_tolerance));
+    }
+    SECTION("Seventh corner is right, top, and far") {
+      REQUIRE(almost_equal(result[6], point3{1, 1, 1}, default_tolerance));
+    }
+  }
+  SECTION("Frustum is a perspective view") {
+    // Arrange
+    const auto sut = frustum::from_matrix(
+      projection::perspective(
+        degree{90},
+        1.0f,
+        view_volume::depth_bounds{1.0f, 10.0f}
+      ).to_matrix4()
+    );
+
+    // Act
+    const auto result = sut.corners();
+
+    // Assert
+    SECTION("First corner is on the near plane") {
+      REQUIRE(almost_equal(result[0], point3{-1, -1, -1}, default_tolerance));
+    }
+    SECTION("Seventh corner is on the far plane") {
+      REQUIRE(almost_equal(result[6], point3{10, 10, -10}, 1e-4f));
+    }
+  }
+}
+
 TEST_CASE("frustum::contains(const point3&)", "[contains]") {
   // Arrange
   const auto sut = frustum::make(

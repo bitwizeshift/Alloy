@@ -21,6 +21,7 @@
 #include "alloy/core/intrinsics.hpp"
 #include "alloy/core/math/matrix/matrix4.hpp"
 
+#include <array> // std::array
 #include <span>
 
 #if defined(near)
@@ -144,6 +145,23 @@ namespace alloy::core {
     /// \return the 6 underlying planes
     [[nodiscard]]
     constexpr auto planes() const noexcept -> std::span<const plane, 6u>;
+
+    /// \brief Gets the points where three planes of this frustum meet
+    ///
+    /// The corners are ordered:
+    ///
+    /// 0. left, bottom, near
+    /// 1. right, bottom, near
+    /// 2. right, top, near
+    /// 3. left, top, near
+    /// 4. left, bottom, far
+    /// 5. right, bottom, far
+    /// 6. right, top, far
+    /// 7. left, top, far
+    ///
+    /// \return the 8 corners
+    [[nodiscard]]
+    auto corners() const noexcept -> std::array<point3, 8u>;
 
     //--------------------------------------------------------------------------
     // Contains

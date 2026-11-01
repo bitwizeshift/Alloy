@@ -18,12 +18,14 @@
 
 #include "alloy/core/api.hpp"
 #include "alloy/core/assert.hpp"
+#include "alloy/core/geometry/point/point3.hpp"
 #include "alloy/core/math/angle/degree.hpp"
 #include "alloy/core/math/angle/radian.hpp"
 #include "alloy/core/math/matrix/matrix4.hpp"
 #include "alloy/core/utilities/not_null.hpp"
 
-#include <cstdint> // std::uint8_t
+#include <cstdint> // std::uint8_t, std::uint32_t
+#include <span>    // std::span
 #include <variant> // std::variant
 
 // Some headers like <windows.h>, if included before this header, will cause
@@ -146,6 +148,20 @@ namespace alloy::core {
       float distance
     ) noexcept -> view_volume;
 
+    /// \brief Makes the smallest view_volume that encloses every point of
+    ///        \p points, as they are seen through \p view
+    ///
+    /// \pre \p points span a non-zero extent along every axis of view space
+    ///
+    /// On precondition failure, this function asserts -- even in production
+    ///
+    /// \param view the transformation from the space of \p points into view
+    ///        space
+    /// \param points the points to enclose
+    /// \return the view_volume
+    static auto enclosing(const matrix4& view, std::span<const point3> points)
+      noexcept -> view_volume;
+
     //-------------------------------------------------------------------------
 
     /// \brief Makes the view_volume without checking preconditions
@@ -225,6 +241,28 @@ namespace alloy::core {
     ///
     /// \return reference to the depth bounds
     constexpr auto depth() const noexcept -> const depth_bounds&;
+
+    //-------------------------------------------------------------------------
+    // Adjustment
+    //-------------------------------------------------------------------------
+  public:
+
+    /// \brief Gets this volume with its horizontal and vertical bounds moved
+    ///        onto the texel grid of a \p columns by \p rows target that the
+    ///        volume is projected onto
+    ///
+    /// The bounds keep their size, and the depth bounds are unchanged. A
+    /// volume of constant size that follows a moving viewer then always
+    /// projects each point onto the same position within a texel, rather
+    /// than shifting by a fraction of one as the viewer moves.
+    ///
+    /// \pre `columns > 0`, `rows > 0`
+    ///
+    /// \param columns the number of texels across the target
+    /// \param rows the number of texels down the target
+    /// \return the snapped view_volume
+    auto snapped(std::uint32_t columns, std::uint32_t rows)
+      const noexcept -> view_volume;
 
     //-------------------------------------------------------------------------
     // Private Constructors
