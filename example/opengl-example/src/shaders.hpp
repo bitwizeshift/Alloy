@@ -224,11 +224,12 @@ void main()
 
   /// \brief The body of the sprite's vertex stage, which stands the sprite
   ///        on its instance's position, facing the camera, at the size of
-  ///        its instance's scale
+  ///        its instance's scale, showing its instance's region of the sheet
   inline constexpr char sprite_vertex_body[] = R"glsl(
 in vec3 position;
 in vec2 uv;
 in mat4 model;
+in vec4 region;
 
 out vec2 v_uv;
 flat out vec3 v_foot;
@@ -245,7 +246,7 @@ void main()
     + right * (position.x * size.x)
     + up * (position.y * size.y);
 
-  v_uv = uv;
+  v_uv = region.xy + uv * region.zw;
   v_foot = anchor;
   gl_Position = u_view.view_projection * vec4(world, 1.0);
 }
@@ -315,6 +316,7 @@ void main()
 in vec3 position;
 in vec2 uv;
 in mat4 model;
+in vec4 region;
 
 out vec2 v_uv;
 
@@ -333,7 +335,7 @@ void main()
     + right * (position.x * size.x)
     + up * (position.y * size.y);
 
-  v_uv = uv;
+  v_uv = region.xy + uv * region.zw;
   gl_Position = u_shadow.view_projection * vec4(world, 1.0);
 }
 )glsl";

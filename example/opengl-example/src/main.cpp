@@ -5,16 +5,21 @@
 #include "sdl_window_target.hpp"
 #include "shaders.hpp"
 
+#include <alloy/core/containers/vector.hpp>
 #include <alloy/core/geometry/frustum.hpp>
 #include <alloy/core/geometry/point/point2.hpp>
 #include <alloy/core/geometry/point/point3.hpp>
+#include <alloy/core/geometry/rectangle.hpp>
 #include <alloy/core/intrinsics.hpp>
 #include <alloy/core/math/angle/radian.hpp>
 #include <alloy/core/math/matrix/matrix4.hpp>
 #include <alloy/core/math/vector/vector3.hpp>
 #include <alloy/core/model/camera.hpp>
 #include <alloy/core/model/color.hpp>
+#include <alloy/core/model/frame_animation.hpp>
 #include <alloy/core/model/projection.hpp>
+#include <alloy/core/model/sprite_atlas.hpp>
+#include <alloy/core/model/tile_grid.hpp>
 #include <alloy/core/model/transform.hpp>
 #include <alloy/core/utilities/optional.hpp>
 #include <alloy/core/utilities/signal.hpp>
@@ -46,6 +51,7 @@
 #include <alloy/render/texture/sampler_state.hpp>
 #include <alloy/render/texture/texture_dimension.hpp>
 #include <alloy/render/texture/texture_format.hpp>
+#include <alloy/render/texture/texture_region.hpp>
 #include <alloy/render/texture/texture_spec.hpp>
 
 #include <alloy/render/gl/device.hpp>
@@ -56,7 +62,7 @@
 #include <SDL3/SDL_main.h>
 
 #include <array>       // std::array
-#include <chrono>      // std::chrono::steady_clock
+#include <chrono>      // std::chrono::steady_clock, std::chrono::duration_cast
 #include <cmath>       // std::cos, std::sin
 #include <cstddef>     // std::byte, std::size_t
 #include <cstdint>     // std::uint8_t, std::uint32_t
@@ -65,6 +71,7 @@
 #include <numbers>     // std::numbers::pi_v
 #include <span>        // std::span, std::as_bytes
 #include <string_view> // std::string_view
+#include <utility>     // std::move
 
 namespace {
 
@@ -104,6 +111,16 @@ namespace {
     core::matrix4 model;
   };
   static_assert(sizeof(instance) == 16u * sizeof(float));
+
+  //////////////////////////////////////////////////////////////////////////////
+  /// \brief The values of a single sprite, laid out as the sprite programs'
+  ///        instance inputs describe
+  //////////////////////////////////////////////////////////////////////////////
+  struct sprite_instance
+  {
+    core::matrix4 model;
+    render::texture_region region;
+  };
 
   constexpr auto pi = std::numbers::pi_v<float>;
 
@@ -170,6 +187,12 @@ namespace {
   // Every mesh attribute is read from a location below 8
   constexpr auto instance_inputs = std::array{
     render::vertex_input{"model", 8u, render::shader_data_type::float4x4},
+  };
+
+  // A matrix occupies a location for each of its columns
+  constexpr auto sprite_instance_inputs = std::array{
+    render::vertex_input{"model", 8u, render::shader_data_type::float4x4},
+    render::vertex_input{"region", 12u, render::shader_data_type::float4},
   };
 
   constexpr auto fragment_stage = render::shader_stages{
@@ -287,25 +310,66 @@ namespace {
   ///        something may stand and still cast a shadow into view
   constexpr auto caster_reach = 10.0f;
 
-  constexpr auto sprite_width = std::uint32_t{8u};
-  constexpr auto sprite_height = std::uint32_t{12u};
+  /// \brief Converts \p rows of characters, from the top row down, into the
+  ///        texels of a texture, which begin with its bottom row
+  template <std::size_t Width, std::size_t Height>
+  constexpr auto texels_of(
+    const std::array<std::string_view, Height>& rows,
+    std::array<std::uint8_t, 4u> (*palette)(char) noexcept
+  ) noexcept -> std::array<std::uint8_t, Width * Height * 4u>
+  {
+    auto texels = std::array<std::uint8_t, Width * Height * 4u>{};
+    auto out = texels.begin();
+    for (auto row = Height; row > 0u; --row) {
+      for (const auto c : rows[row - 1u]) {
+        for (const auto component : palette(c)) {
+          *out++ = component;
+        }
+      }
+    }
+    return texels;
+  }
 
-  /// \brief The figure drawn by the sprites, one character per texel, from
-  ///        the top row down: `H` for skin, `B` for the body, `L` for the
-  ///        legs, and `.` for nothing
-  constexpr auto sprite_rows = std::array<std::string_view, sprite_height>{
-    "..HHHH..",
-    "..HHHH..",
-    "..HHHH..",
-    "...HH...",
-    ".BBBBBB.",
-    "B.BBBB.B",
-    "B.BBBB.B",
-    "H.BBBB.H",
-    "..LLLL..",
-    "..L..L..",
-    "..L..L..",
-    ".LL..LL.",
+  /// \brief The size of each cell of the sprite sheet, in texels
+  constexpr auto sprite_frame = core::tile_grid::cell_extent{8u, 16u};
+
+  constexpr auto sprite_frame_count = std::uint32_t{3u};
+
+  /// \brief The number of cells across the sprite sheet
+  ///
+  /// The sheet is a power of two wide, so that the edges of its cells are
+  /// exact in texture coordinates; otherwise each frame's coordinates round
+  /// differently, and the figure's columns of texels change width between
+  /// frames. The cell past the last frame is left empty.
+  constexpr auto sprite_sheet_columns = std::uint32_t{4u};
+
+  constexpr auto sprite_sheet_width = sprite_frame.width * sprite_sheet_columns;
+
+  /// \brief The sheet of the figure that the sprites draw, one character per
+  ///        texel, from the top row down: `H` for skin, `B` for the body, `L`
+  ///        for the legs, and `.` for nothing
+  ///
+  /// Its frames stand side by side: striding with the left leg, standing,
+  /// and striding with the right leg. The figure stands on the bottom of
+  /// each cell, with nothing above its head.
+  constexpr auto sprite_rows
+    = std::array<std::string_view, sprite_frame.height>{
+    "................................",
+    "................................",
+    "................................",
+    "................................",
+    "..HHHH....HHHH....HHHH..........",
+    "..HHHH....HHHH....HHHH..........",
+    "..HHHH....HHHH....HHHH..........",
+    "...HH......HH......HH...........",
+    ".BBBBBB..BBBBBB..BBBBBB.........",
+    "B.BBBB.BB.BBBB.BB.BBBB.B........",
+    "B.BBBB.BB.BBBB.BB.BBBB.B........",
+    "H.BBBB.HH.BBBB.HH.BBBB.H........",
+    "..LLLL....LLLL....LLLL..........",
+    ".L...L....L..L....L...L.........",
+    "L....L....L..L....L....L........",
+    "L....LL..LL..LL..LL....L........",
   };
 
   constexpr auto sprite_palette(char c) noexcept -> std::array<std::uint8_t, 4u>
@@ -326,22 +390,61 @@ namespace {
     }
   }
 
-  /// \brief The texels of the sprite texture, which begin with its bottom row
-  constexpr auto sprite_texels = [] {
-    constexpr auto size = std::size_t{sprite_width} * sprite_height * 4u;
-    auto texels = std::array<std::uint8_t, size>{};
-    auto out = texels.begin();
-    for (auto row = sprite_height; row > 0u; --row) {
-      for (const auto c : sprite_rows[row - 1u]) {
-        for (const auto component : sprite_palette(c)) {
-          *out++ = component;
-        }
+  constexpr auto sprite_texels = texels_of<
+    sprite_sheet_width,
+    sprite_frame.height
+  >(sprite_rows, &sprite_palette);
+
+  /// \brief How long the sprites show each frame as they walk
+  constexpr auto sprite_frame_duration = std::chrono::milliseconds{150};
+
+  /// \brief The size of each tile of the ground's tileset, in texels
+  constexpr auto ground_tile = core::tile_grid::cell_extent{4u, 4u};
+
+  constexpr auto ground_tileset_extent = core::tile_grid::grid_extent{2u, 2u};
+
+  constexpr auto ground_tileset_size = std::uint32_t{8u};
+
+  /// \brief The ground's tileset, one character per texel, from the top row
+  ///        down: plain grass, speckled grass, dark grass, and grass with
+  ///        flowers
+  constexpr auto ground_rows
+    = std::array<std::string_view, ground_tileset_size>{
+    "ggggGggg",
+    "ggggggGg",
+    "gggggGgg",
+    "gggggggG",
+    "dddggfgg",
+    "dgddgggg",
+    "ddddgggf",
+    "gdddfggg",
+  };
+
+  constexpr auto ground_palette(char c) noexcept -> std::array<std::uint8_t, 4u>
+  {
+    switch (c) {
+      case 'G': {
+        return {132u, 160u, 104u, 255u};
+      }
+      case 'd': {
+        return {86u, 108u, 72u, 255u};
+      }
+      case 'f': {
+        return {236u, 214u, 128u, 255u};
+      }
+      default: {
+        return {107u, 128u, 92u, 255u};
       }
     }
-    return texels;
-  }();
+  }
 
-  constexpr auto ground_color = core::color{0.42f, 0.5f, 0.36f, 1.0f};
+  constexpr auto ground_texels = texels_of<
+    ground_tileset_size,
+    ground_tileset_size
+  >(ground_rows, &ground_palette);
+
+  /// \brief The number of tiles along each edge of the ground
+  constexpr auto ground_tiles_across = std::uint32_t{16u};
 
   /// \brief The distance from the center of the ground to each of its edges
   constexpr auto ground_half_extent = 16.0f;
@@ -386,24 +489,43 @@ namespace {
     return EXIT_FAILURE;
   }
 
-  /// \brief Builds the ground, a square that faces up
-  auto ground_mesh() -> render::mesh
+  /// \brief Builds the ground, a square that faces up, from the tiles of
+  ///        \p tileset
+  ///
+  /// The tiles are scattered over the ground in a fixed pattern, each with
+  /// its region of the tileset baked into the coordinates of its corners.
+  auto ground_mesh(const core::tile_grid& tileset) -> render::mesh
   {
     const auto h = ground_half_extent;
+    const auto step = (2.0f * h) / static_cast<float>(ground_tiles_across);
 
     auto builder = render::polygon_3d_builder{};
-    builder.add_position(core::point3{-h, 0.0f, h});
-    builder.add_position(core::point3{h, 0.0f, h});
-    builder.add_position(core::point3{h, 0.0f, -h});
-    builder.add_position(core::point3{-h, 0.0f, -h});
-    builder.add_uv(core::point2{0.0f, 0.0f});
-    builder.add_uv(core::point2{1.0f, 0.0f});
-    builder.add_uv(core::point2{1.0f, 1.0f});
-    builder.add_uv(core::point2{0.0f, 1.0f});
-    for (auto i = 0; i < 4; ++i) {
-      builder.add_normal(core::vector3{0.0f, 1.0f, 0.0f});
+    auto first = render::polygon_3d_builder::index_type{0u};
+    for (auto z = std::uint32_t{0u}; z < ground_tiles_across; ++z) {
+      for (auto x = std::uint32_t{0u}; x < ground_tiles_across; ++x) {
+        const auto pattern = (x * 7u) + (z * 3u) + (x * z);
+        const auto tile = pattern % tileset.tile_count();
+        const auto region = render::texture_region::from_rectangle(
+          tileset.region(tile)
+        );
+
+        const auto x0 = -h + (static_cast<float>(x) * step);
+        const auto z0 = h - (static_cast<float>(z) * step);
+        builder.add_position(core::point3{x0, 0.0f, z0});
+        builder.add_position(core::point3{x0 + step, 0.0f, z0});
+        builder.add_position(core::point3{x0 + step, 0.0f, z0 - step});
+        builder.add_position(core::point3{x0, 0.0f, z0 - step});
+        builder.add_uv(region.map(core::point2{0.0f, 0.0f}));
+        builder.add_uv(region.map(core::point2{1.0f, 0.0f}));
+        builder.add_uv(region.map(core::point2{1.0f, 1.0f}));
+        builder.add_uv(region.map(core::point2{0.0f, 1.0f}));
+        for (auto i = 0; i < 4; ++i) {
+          builder.add_normal(core::vector3{0.0f, 1.0f, 0.0f});
+        }
+        builder.add_face(first, first + 1u, first + 2u, first + 3u);
+        first += 4u;
+      }
     }
-    builder.add_face(0u, 1u, 2u, 3u);
     return builder.build();
   }
 
@@ -494,13 +616,20 @@ namespace {
     return core::projection::orthographic(volume).to_matrix4() * sun_view;
   }
 
-  /// \brief Places a sprite, scaled to the proportions of its texture
-  auto sprite_instance(const core::vector3& position) -> instance
+  /// \brief Places a sprite showing \p region of the sprite sheet, scaled to
+  ///        the proportions of a frame
+  auto sprite_at(
+    const core::vector3& position,
+    const core::rectangle& region
+  ) -> sprite_instance
   {
     auto transform = core::transform{};
     transform.set_translation(position);
-    transform.set_scale(core::vector3{1.0f, 1.5f, 1.0f});
-    return instance{transform.to_matrix4()};
+    transform.set_scale(core::vector3{1.0f, 2.0f, 1.0f});
+    return sprite_instance{
+      transform.to_matrix4(),
+      render::texture_region::from_rectangle(region)
+    };
   }
 
   /// \brief Draws the scene into \p window until it is closed
@@ -579,7 +708,7 @@ namespace {
         .stages = sprite_stages,
         .vertex_inputs = sprite_vertex_inputs,
         .resources = sprite_resources,
-        .instance_inputs = instance_inputs,
+        .instance_inputs = sprite_instance_inputs,
       }
     );
     if (!sprite_program) {
@@ -629,7 +758,7 @@ namespace {
         .stages = sprite_depth_stages,
         .vertex_inputs = sprite_vertex_inputs,
         .resources = sprite_depth_resources,
-        .instance_inputs = instance_inputs,
+        .instance_inputs = sprite_instance_inputs,
       }
     );
     if (!sprite_depth_program) {
@@ -678,8 +807,8 @@ namespace {
 
     const auto sprite_spec = render::texture_spec::texture_2d(
       render::texture_format::rgba8_unorm,
-      sprite_width,
-      sprite_height,
+      sprite_sheet_width,
+      sprite_frame.height,
       std::as_bytes(std::span{sprite_texels})
     );
     if (!sprite_spec) {
@@ -688,6 +817,20 @@ namespace {
     const auto sprite_texture = device.create_texture(*sprite_spec);
     if (!sprite_texture) {
       return report(sprite_texture.error());
+    }
+
+    const auto ground_spec = render::texture_spec::texture_2d(
+      render::texture_format::rgba8_unorm,
+      ground_tileset_size,
+      ground_tileset_size,
+      std::as_bytes(std::span{ground_texels})
+    );
+    if (!ground_spec) {
+      return report(ground_spec.error());
+    }
+    const auto ground_texture = device.create_texture(*ground_spec);
+    if (!ground_texture) {
+      return report(ground_texture.error());
     }
 
     // Materials
@@ -731,13 +874,16 @@ namespace {
     }
 
     const auto ground_parameters = std::array{
-      render::shader_parameter{"base_color", ground_color},
+      render::shader_parameter{
+        "albedo",
+        render::texture_binding{ground_texture->get(), texel_sampler}
+      },
       render::shader_parameter{"shininess", 8.0f},
       render::shader_parameter{"specular", 0.0f},
     };
     // The ground has no depth program, since nothing is beneath it to shadow
     const auto ground_material = device.create_material(
-      render::material_spec{color_program->get(), ground_parameters}
+      render::material_spec{textured_program->get(), ground_parameters}
     );
     if (!ground_material) {
       return report(ground_material.error());
@@ -774,7 +920,11 @@ namespace {
     if (!sphere_mesh) {
       return report(sphere_mesh.error());
     }
-    const auto ground_quad = device.create_mesh(ground_mesh());
+    const auto ground_tileset = core::tile_grid::make(
+      ground_tile,
+      ground_tileset_extent
+    );
+    const auto ground_quad = device.create_mesh(ground_mesh(ground_tileset));
     if (!ground_quad) {
       return report(ground_quad.error());
     }
@@ -829,21 +979,43 @@ namespace {
       message_pump.on_event().connect(&listener)
     };
 
-    const auto sprites = std::array{
-      sprite_instance(sprite_positions[0]),
-      sprite_instance(sprite_positions[1]),
+    // Animation
+
+    const auto sprite_sheet = core::sprite_atlas::from_grid(
+      core::tile_grid::make(sprite_frame, {sprite_sheet_columns, 1u})
+    );
+    auto walk_frames = core::vector<core::animation_frame>{};
+    for (auto cell = std::uint32_t{0u}; cell < sprite_frame_count; ++cell) {
+      walk_frames.push_back(core::animation_frame{cell, sprite_frame_duration});
+    }
+    const auto walk = core::frame_animation::ping_pong(std::move(walk_frames));
+
+    // The second sprite starts a stride behind the first, so that the two
+    // do not walk in step
+    auto walkers = std::array{
+      core::frame_animator{&walk},
+      core::frame_animator{&walk},
     };
+    walkers[1].advance(sprite_frame_duration);
     const auto ground = std::array{instance{core::transform{}.to_matrix4()}};
 
     using clock = std::chrono::steady_clock;
     const auto start = clock::now();
+    auto previous = start;
     auto batch = render::render_batch{};
     auto exit_code = EXIT_SUCCESS;
 
     while (::g_keep_running) {
       message_pump.pump();
 
-      const auto seconds = std::chrono::duration<float>{clock::now() - start};
+      const auto now = clock::now();
+      const auto seconds = std::chrono::duration<float>{now - start};
+      const auto elapsed
+        = std::chrono::duration_cast<std::chrono::microseconds>(now - previous);
+      previous = now;
+      for (auto& walker : walkers) {
+        walker.advance(elapsed);
+      }
       const auto extent = target.drawable_extent();
       if (extent.width == 0u || extent.height == 0u) {
         continue;
@@ -871,6 +1043,10 @@ namespace {
       batch.add(ground_model->get(), std::span{ground});
       batch.add(cube_model->get(), std::span{cube});
       batch.add(sphere_model->get(), std::span{sphere});
+      const auto sprites = std::array{
+        sprite_at(sprite_positions[0], sprite_sheet.region(walkers[0].cell())),
+        sprite_at(sprite_positions[1], sprite_sheet.region(walkers[1].cell())),
+      };
       batch.add(sprite_model->get(), std::span{sprites});
 
       const auto light_direction = sun_direction(seconds.count());
