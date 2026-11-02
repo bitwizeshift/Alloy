@@ -57,6 +57,7 @@ set(source_files
   src/alloy/core/model/color.test.cpp
   src/alloy/core/model/image.test.cpp
   src/alloy/core/model/projection.test.cpp
+  src/alloy/core/model/tile_grid.test.cpp
   src/alloy/core/model/transform.test.cpp
 
   # Math

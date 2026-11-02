@@ -210,6 +210,7 @@ set(header_files
   include/alloy/core/model/camera.hpp
   include/alloy/core/model/cached_transform.hpp
   include/alloy/core/model/interpolated_transform.hpp
+  include/alloy/core/model/tile_grid.hpp
 )
 
 set(source_files
@@ -265,6 +266,7 @@ set(source_files
   src/alloy/core/model/transform.cpp
   src/alloy/core/model/projection.cpp
   src/alloy/core/model/camera.cpp
+  src/alloy/core/model/tile_grid.cpp
 
 )
 
