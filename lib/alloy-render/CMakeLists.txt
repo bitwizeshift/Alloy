@@ -43,6 +43,7 @@ set(header_files
   include/alloy/render/texture/sampler_state.hpp
   include/alloy/render/texture/texture_dimension.hpp
   include/alloy/render/texture/texture_format.hpp
+  include/alloy/render/texture/texture_region.hpp
   include/alloy/render/texture/texture_spec.hpp
 )
 

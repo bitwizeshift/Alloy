@@ -25,6 +25,7 @@ set(source_files
   src/alloy/render/shader/resolved_parameters.test.cpp
 
   # Texture
+  src/alloy/render/texture/texture_region.test.cpp
   src/alloy/render/texture/texture_spec.test.cpp
 )
 
